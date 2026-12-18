@@ -797,7 +797,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
 
   int eq_rows = 0;
   int list_rows = 0;
-  int avail = rows - 7;
+  int avail = rows - 4;
   if (video && video->width > 0 && video->height > 0) {
     int min_playlist = std::min(8, std::max(3, rows / 5));
     min_playlist = std::min(min_playlist, std::max(1, avail - 3));
@@ -815,17 +815,17 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       eq_rows = std::max(1, avail - 1);
     }
   } else {
-    eq_rows = std::min(kMaxEqRows, std::max(1, rows - 8));
-    list_rows = rows - eq_rows - 7;
+    eq_rows = std::min(kMaxEqRows, std::max(1, rows - 5));
+    list_rows = rows - eq_rows - 4;
     if (list_rows < 1) {
       list_rows = 1;
-      eq_rows = std::max(1, rows - 8);
+      eq_rows = std::max(1, rows - 5);
     }
   }
+  impl_->layout_progress_row = eq_rows;
   impl_->layout_control_row = eq_rows + 1;
-  impl_->layout_progress_row = eq_rows + 3;
-  impl_->tab_row = eq_rows + 5;
-  impl_->layout_list_start = eq_rows + 6;
+  impl_->tab_row = eq_rows + 2;
+  impl_->layout_list_start = eq_rows + 3;
   impl_->layout_list_rows = list_rows;
   impl_->layout_help_row = rows - 1;
 
@@ -1031,8 +1031,63 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   }
   }
 
-  begin_line();
-  end_line();
+  {
+    bool has = status.has_track;
+    std::string elapsed = format_time(has ? status.position : 0.0);
+    std::string total = has && status.duration > 0.0 ? format_time(status.duration)
+                                                       : std::string("--:--");
+    int fixed = (int)elapsed.size() + 2 + 2 + (int)total.size();
+    int bar_w = cols - fixed;
+    if (bar_w < 5) bar_w = 5;
+    impl_->prog_x0 = (int)elapsed.size() + 2;
+    impl_->prog_w = bar_w;
+    double progress = 0.0;
+    if (has && status.duration > 0.0) {
+      progress = status.position / status.duration;
+      if (progress < 0.0) progress = 0.0;
+      if (progress > 1.0) progress = 1.0;
+    }
+    int f = has ? (int)lround(progress * (double)bar_w) : 0;
+    if (f < 0) f = 0;
+    if (f > bar_w) f = bar_w;
+    std::string filled_part;
+    std::string knob_part;
+    std::string empty_part;
+    if (has) {
+      if (f > 0) {
+        filled_part.assign((size_t)(f - 1), '#');
+        knob_part = ">";
+        empty_part.assign((size_t)(bar_w - f), '-');
+      } else {
+        knob_part = ">";
+        empty_part.assign((size_t)(bar_w - 1), '-');
+      }
+    } else {
+      empty_part.assign((size_t)bar_w, '-');
+    }
+    int plain_len = (int)elapsed.size() + 2 + (int)filled_part.size() +
+                    (int)knob_part.size() + (int)empty_part.size() + 2 +
+                    (int)total.size();
+    auto padd = [&](const char* sty, const std::string& text) {
+      if (color && sty) frame += sty;
+      frame += text;
+    };
+    begin_line();
+    if (color) frame += "\x1b[40m";
+    padd("\x1b[40;1;32m", elapsed);
+    padd("\x1b[40;36m", " [");
+    if (!filled_part.empty()) padd("\x1b[40;1;32m", filled_part);
+    if (!knob_part.empty()) padd("\x1b[40;1;33m", knob_part);
+    if (!empty_part.empty()) padd("\x1b[40;90m", empty_part);
+    padd("\x1b[40;36m", "] ");
+    padd("\x1b[40;1;32m", total);
+    if (plain_len < cols) {
+      padd("\x1b[40;37m", std::string((size_t)(cols - plain_len), ' '));
+    }
+    if (color) frame += "\x1b[0m";
+    end_line();
+  }
+
 
   {
     std::string prev_btn = "[|<]";
@@ -1090,69 +1145,6 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (color) frame += "\x1b[0m";
     end_line();
   }
-
-  begin_line();
-  end_line();
-
-  {
-    bool has = status.has_track;
-    std::string elapsed = format_time(has ? status.position : 0.0);
-    std::string total = has && status.duration > 0.0 ? format_time(status.duration)
-                                                       : std::string("--:--");
-    int fixed = 1 + (int)elapsed.size() + 2 + 2 + (int)total.size();
-    int bar_w = cols - fixed;
-    if (bar_w < 5) bar_w = 5;
-    impl_->prog_x0 = 1 + (int)elapsed.size() + 2;
-    impl_->prog_w = bar_w;
-    double progress = 0.0;
-    if (has && status.duration > 0.0) {
-      progress = status.position / status.duration;
-      if (progress < 0.0) progress = 0.0;
-      if (progress > 1.0) progress = 1.0;
-    }
-    int f = has ? (int)lround(progress * (double)bar_w) : 0;
-    if (f < 0) f = 0;
-    if (f > bar_w) f = bar_w;
-    std::string filled_part;
-    std::string knob_part;
-    std::string empty_part;
-    if (has) {
-      if (f > 0) {
-        filled_part.assign((size_t)(f - 1), '#');
-        knob_part = ">";
-        empty_part.assign((size_t)(bar_w - f), '-');
-      } else {
-        knob_part = ">";
-        empty_part.assign((size_t)(bar_w - 1), '-');
-      }
-    } else {
-      empty_part.assign((size_t)bar_w, '-');
-    }
-    int plain_len = 1 + (int)elapsed.size() + 2 + (int)filled_part.size() +
-                    (int)knob_part.size() + (int)empty_part.size() + 2 +
-                    (int)total.size();
-    auto padd = [&](const char* sty, const std::string& text) {
-      if (color && sty) frame += sty;
-      frame += text;
-    };
-    begin_line();
-    if (color) frame += "\x1b[40m";
-    padd("\x1b[40;1;32m", " " + elapsed);
-    padd("\x1b[40;36m", " [");
-    if (!filled_part.empty()) padd("\x1b[40;1;32m", filled_part);
-    if (!knob_part.empty()) padd("\x1b[40;1;33m", knob_part);
-    if (!empty_part.empty()) padd("\x1b[40;90m", empty_part);
-    padd("\x1b[40;36m", "] ");
-    padd("\x1b[40;1;32m", total);
-    if (plain_len < cols) {
-      padd("\x1b[40;37m", std::string((size_t)(cols - plain_len), ' '));
-    }
-    if (color) frame += "\x1b[0m";
-    end_line();
-  }
-
-  begin_line();
-  end_line();
 
   {
     const std::string tab0 = "[ playlist ]";
