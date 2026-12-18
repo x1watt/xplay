@@ -439,12 +439,114 @@ int run_app(const Options& opts) {
     tui.draw(st, nullptr, 0, 48000);
   }
 
+  auto reveal_track_in_playlist = [&](const std::string& key) -> bool {
+    if (!use_tui || view_stack.empty()) return false;
+    std::vector<ViewState> new_stack;
+    new_stack.push_back(view_stack.front());
+    size_t root_file_idx = static_cast<size_t>(-1);
+    for (size_t i = 0; i < new_stack[0].entries.size(); ++i) {
+      const TuiEntry& e = new_stack[0].entries[i];
+      if (!e.is_dir && e.path == key) {
+        root_file_idx = i;
+        break;
+      }
+    }
+    if (root_file_idx != static_cast<size_t>(-1)) {
+      new_stack[0].selected = root_file_idx;
+      view_stack = std::move(new_stack);
+      favorites_tab = false;
+      tui.set_active_tab(0);
+      tui.set_view(view_stack.back().entries);
+      tui.set_selected(view_stack.back().selected);
+      tui.set_error("");
+      return true;
+    }
+    std::string folder_key;
+    for (const std::string& fk : folder_keys) {
+      if (is_within_folder(key, fk) && fk.size() >= folder_key.size()) folder_key = fk;
+    }
+    if (folder_key.empty()) return false;
+    size_t root_idx = static_cast<size_t>(-1);
+    std::string folder_label = "playlist";
+    for (size_t i = 0; i < new_stack[0].entries.size(); ++i) {
+      const TuiEntry& e = new_stack[0].entries[i];
+      if (e.is_dir && e.path == folder_key) {
+        root_idx = i;
+        folder_label = e.label;
+        break;
+      }
+    }
+    if (root_idx == static_cast<size_t>(-1)) return false;
+    new_stack[0].selected = root_idx;
+    std::string rel = key.substr(folder_key.size());
+    while (!rel.empty() && (rel[0] == '/' || rel[0] == '\\')) rel.erase(rel.begin());
+    std::vector<std::string> comps;
+    std::string cur;
+    for (char c : rel) {
+      if (c == '/' || c == '\\') {
+        if (!cur.empty()) {
+          comps.push_back(cur);
+          cur.clear();
+        }
+      } else {
+        cur.push_back(c);
+      }
+    }
+    if (!cur.empty()) comps.push_back(cur);
+    if (comps.empty()) return false;
+    std::string current_dir = folder_key;
+    std::vector<BrowserEntry> sub;
+    std::string lerr;
+    if (!list_directory_view(current_dir, sub, lerr)) return false;
+    std::vector<TuiEntry> entries = with_parent_entry(
+        make_tui_entries(sub, prober, duration_cache, unreadable_cache, video_cache));
+    std::string target = comps.size() == 1
+                             ? key
+                             : canonical_key((fs::path(current_dir) / comps[0]).string());
+    size_t sel = static_cast<size_t>(-1);
+    for (size_t i = 0; i < entries.size(); ++i) {
+      if (entries[i].path == target) {
+        sel = i;
+        break;
+      }
+    }
+    if (sel == static_cast<size_t>(-1)) return false;
+    new_stack.push_back({entries, sel, "", folder_label});
+    for (size_t ci = 0; ci + 1 < comps.size(); ++ci) {
+      current_dir = (fs::path(current_dir) / comps[ci]).string();
+      sub.clear();
+      if (!list_directory_view(current_dir, sub, lerr)) return false;
+      entries = with_parent_entry(
+          make_tui_entries(sub, prober, duration_cache, unreadable_cache, video_cache));
+      std::string tgt = (ci + 2 == comps.size())
+                            ? key
+                            : canonical_key((fs::path(current_dir) / comps[ci + 1]).string());
+      sel = static_cast<size_t>(-1);
+      for (size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].path == tgt) {
+          sel = i;
+          break;
+        }
+      }
+      if (sel == static_cast<size_t>(-1)) return false;
+      new_stack.push_back({entries, sel, "", comps[ci]});
+    }
+    view_stack = std::move(new_stack);
+    favorites_tab = false;
+    tui.set_active_tab(0);
+    tui.set_view(view_stack.back().entries);
+    tui.set_selected(view_stack.back().selected);
+    tui.set_error("");
+    return true;
+  };
+
   size_t played_count = 0;
   int exit_code = 0;
   bool quit = false;
   bool repeat_single = false;
   bool first_tui_startup = use_tui;
   bool startup_paused_active = false;
+  bool reveal_next_track = false;
   std::vector<float> viz(2048, 0.0f);
 
   while (!quit && !g_interrupt) {
@@ -528,6 +630,10 @@ int run_app(const Options& opts) {
         startup_paused_active = false;
         tui.set_error("");
       }
+      if (reveal_next_track) {
+        reveal_track_in_playlist(track_key);
+        reveal_next_track = false;
+      }
       tui.update_track_label(track_key, name);
       tui.set_playing_path(track_key);
     }
@@ -558,10 +664,12 @@ int run_app(const Options& opts) {
       auto request_next = [&]() -> bool {
         if (idx + 1 < playlist.size()) {
           idx = idx + 1;
+          reveal_next_track = true;
           return true;
         }
         if (opts.loop && !playlist.empty()) {
           idx = 0;
+          reveal_next_track = true;
           return true;
         }
         return false;
@@ -569,10 +677,12 @@ int run_app(const Options& opts) {
       auto request_prev = [&]() -> bool {
         if (idx > 0) {
           --idx;
+          reveal_next_track = true;
           return true;
         }
         if (opts.loop && !playlist.empty()) {
           idx = playlist.size() - 1;
+          reveal_next_track = true;
           return true;
         }
         return false;
@@ -675,6 +785,7 @@ int run_app(const Options& opts) {
         size_t target = ensure_playlist_index(e.path);
         if (target != idx) {
           idx = target;
+          reveal_next_track = false;
           return true;
         }
         if (startup_paused_active) {
@@ -994,7 +1105,12 @@ int run_app(const Options& opts) {
     if (quit || g_interrupt) break;
     if (change_track) continue;
     if (finished) {
-      if (!repeat_single) ++idx;
+      if (!repeat_single) {
+        ++idx;
+        reveal_next_track = true;
+      } else {
+        reveal_next_track = false;
+      }
     } else {
       ++idx;
     }
