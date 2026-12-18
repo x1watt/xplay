@@ -15,7 +15,9 @@ current track, position, duration and volume.  Up/Down moves the
 playlist selection.  Enter enters the selected folder or plays the
 selected file, and Backspace goes up to the parent folder.  When the
 input is a folder, the browser opens inside it and lets you navigate
-its subfolders and audio files.
+its subfolders and audio files.  The last track and playback position
+for each folder input are saved and resumed automatically the next
+time xplay is started on that folder.
 .PP
 Supported audio formats are MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus, and
 Opus or Vorbis tracks inside WebM, MKA and MKV containers.  Video tracks
@@ -88,6 +90,10 @@ Skip to the next track.
 .B p
 Go back to the previous track.
 .TP
+.B r
+Toggle repeat-one mode for the current track.  While active, the track
+restarts from the beginning when it finishes until r is pressed again.
+.TP
 .B q
 Quit.
 .SH EXAMPLES
@@ -104,6 +110,18 @@ Print metadata and duration for an Ogg Opus file.
 .TP
 .B xplay \-\-decode\-raw out.raw song.ogg
 Decode song.ogg to raw float32 PCM without using an audio device.
+.SH FILES
+.TP
+.I $XDG_STATE_HOME/xplay/state
+Saved last track and position per folder on Linux (defaults to
+.IR ~/.local/state/xplay/state ).
+On macOS it is
+.IR ~/Library/Application\ Support/xplay/state ;
+on Windows
+.I %LOCALAPPDATA%\\xplay\\state .
+The environment variable
+.B XPLAY_STATE_DIR
+overrides the directory.
 .SH EXIT STATUS
 .TP
 .B 0

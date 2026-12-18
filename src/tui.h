@@ -18,7 +18,8 @@ enum class Key {
   SelectUp,
   SelectDown,
   PlaySelected,
-  Back
+  Back,
+  RepeatToggle
 };
 
 struct TuiStatus {
@@ -30,6 +31,7 @@ struct TuiStatus {
   double duration = 0.0;
   double volume = 1.0;
   bool paused = false;
+  bool repeat = false;
 };
 
 struct TuiEntry {

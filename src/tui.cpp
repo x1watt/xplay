@@ -157,6 +157,9 @@ Key map_char(int c) {
     case 'h':
     case 'H':
       return Key::Back;
+    case 'r':
+    case 'R':
+      return Key::RepeatToggle;
     default:
       return Key::None;
   }
@@ -580,6 +583,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
              " | vol " +
              std::to_string((int)lround(status.volume * 100.0)) + "%";
       if (status.paused) line += " | PAUSED";
+      if (status.repeat) line += " | REPEAT";
     } else {
       line = "xplay | stopped";
     }
@@ -598,8 +602,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (err) {
       line = " ERROR: " + impl_->error;
     } else {
-      line =
-          "Up/Dn sel  Ent open  Bksp up  Spc pause  <> seek  +/- vol  n/p next/prev  q quit";
+      line = "Up/Dn sel Ent open Bksp up Spc pause <> seek +/- vol n/p next r repeat q quit";
     }
     if ((int)line.size() > cols) line.resize((size_t)cols);
     begin_line();

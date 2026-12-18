@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -8,6 +10,7 @@
 
 #include "decoder.h"
 #include "playlist.h"
+#include "state.h"
 
 #ifndef FIXTURE_DIR
 #define FIXTURE_DIR "."
@@ -242,6 +245,54 @@ bool test_directory_view() {
   return true;
 }
 
+bool test_state_store() {
+  namespace fs = std::filesystem;
+  std::string path =
+      (fs::temp_directory_path() /
+       ("xplay_state_test_" +
+        std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count()) +
+        ".state"))
+          .string();
+  {
+    StateStore s(path);
+    s.save("/music/a", "/music/a/track one.mp3", 42.5);
+    s.save("/music/b", "/music/b/t\track%20.ogg", 0.25);
+  }
+  StateStore loaded(path);
+  loaded.load();
+  ResumeInfo info;
+  if (!loaded.lookup("/music/a", info) || info.track != "/music/a/track one.mp3" ||
+      std::fabs(info.position - 42.5) > 0.01) {
+    fprintf(stderr, "FAIL state store lookup a\n");
+    fs::remove(path);
+    return false;
+  }
+  if (!loaded.lookup("/music/b", info) || info.track != "/music/b/t\track%20.ogg" ||
+      std::fabs(info.position - 0.25) > 0.01) {
+    fprintf(stderr, "FAIL state store lookup b (escaping)\n");
+    fs::remove(path);
+    return false;
+  }
+  loaded.save("/music/a", "/music/a/other.flac", 7.0);
+  loaded.remove("/music/b");
+  StateStore reloaded(path);
+  reloaded.load();
+  if (!reloaded.lookup("/music/a", info) || info.track != "/music/a/other.flac" ||
+      std::fabs(info.position - 7.0) > 0.01) {
+    fprintf(stderr, "FAIL state store overwrite\n");
+    fs::remove(path);
+    return false;
+  }
+  if (reloaded.lookup("/music/b", info)) {
+    fprintf(stderr, "FAIL state store remove\n");
+    fs::remove(path);
+    return false;
+  }
+  fs::remove(path);
+  printf("ok state store save/load/resume lookup\n");
+  return true;
+}
+
 bool test_aac_error() {
   const char* files[] = {"test_aac.m4a", "test_aac.mp4"};
   for (const char* f : files) {
@@ -270,5 +321,6 @@ int main() {
   if (!test_aac_error()) ok = false;
   if (!test_recursive_directory()) ok = false;
   if (!test_directory_view()) ok = false;
+  if (!test_state_store()) ok = false;
   return ok ? 0 : 1;
 }

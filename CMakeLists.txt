@@ -82,7 +82,8 @@ add_library(xplay_core STATIC
   src/demux_matroska.cpp
   src/demux_mp4.cpp
   src/metadata.cpp
-  src/playlist.cpp)
+  src/playlist.cpp
+  src/state.cpp)
 target_include_directories(xplay_core PUBLIC src)
 target_link_libraries(xplay_core PUBLIC
   xplay_miniaudio ogg vorbis opus)

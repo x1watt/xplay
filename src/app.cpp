@@ -16,6 +16,7 @@
 #include "decoder.h"
 #include "player.h"
 #include "playlist.h"
+#include "state.h"
 #include "tui.h"
 
 namespace {
@@ -72,6 +73,13 @@ struct ViewState {
   std::vector<TuiEntry> entries;
   size_t selected = 0;
 };
+
+bool is_within_folder(const std::string& track_key, const std::string& folder_key) {
+  if (folder_key.empty() || track_key.size() <= folder_key.size()) return false;
+  if (track_key.compare(0, folder_key.size(), folder_key) != 0) return false;
+  char sep = track_key[folder_key.size()];
+  return sep == '/' || sep == '\\';
+}
 
 void handle_signal(int) { g_interrupt = 1; }
 
@@ -174,15 +182,42 @@ int run_app(const Options& opts) {
     return 1;
   }
 
+  std::unordered_map<std::string, size_t> path_index;
+  for (size_t i = 0; i < playlist.size(); ++i) {
+    path_index[canonical_key(playlist[i])] = i;
+  }
+  std::vector<std::string> folder_keys;
+  for (const std::string& arg : opts.inputs) {
+    std::error_code ec;
+    if (fs::is_directory(arg, ec) && !ec) folder_keys.push_back(canonical_key(arg));
+  }
+  StateStore state_store;
+  state_store.load();
+
+  size_t idx = 0;
+  double pending_seek = -1.0;
+  std::string resume_track;
+  if (opts.start_seek > 0.0) {
+    pending_seek = opts.start_seek;
+  } else {
+    for (const std::string& fk : folder_keys) {
+      ResumeInfo info;
+      if (!state_store.lookup(fk, info)) continue;
+      auto it = path_index.find(info.track);
+      if (it != path_index.end()) {
+        idx = it->second;
+        pending_seek = info.position;
+        resume_track = info.track;
+        break;
+      }
+    }
+  }
+
   Tui tui;
   bool use_tui = tui.interactive() && !opts.no_tui;
   TuiGuard guard;
   std::vector<ViewState> view_stack;
-  std::unordered_map<std::string, size_t> path_index;
   if (use_tui) {
-    for (size_t i = 0; i < playlist.size(); ++i) {
-      path_index[canonical_key(playlist[i])] = i;
-    }
     std::vector<TuiEntry> root_entries;
     std::string rerr;
     if (!build_root_entries(opts.inputs, root_entries, rerr)) {
@@ -205,16 +240,26 @@ int run_app(const Options& opts) {
     guard.active = true;
     tui.set_view(view_stack.back().entries);
     tui.set_selected(view_stack.back().selected);
+    if (!resume_track.empty()) {
+      const auto& entries = view_stack.back().entries;
+      for (size_t j = 0; j < entries.size(); ++j) {
+        if (!entries[j].is_dir && entries[j].path == resume_track) {
+          view_stack.back().selected = j;
+          tui.set_selected(j);
+          break;
+        }
+      }
+    }
     TuiStatus st;
     st.count = playlist.size();
     st.has_track = false;
     tui.draw(st, nullptr, 0, 48000);
   }
 
-  size_t idx = 0;
   size_t played_count = 0;
   int exit_code = 0;
   bool quit = false;
+  bool repeat_single = false;
   std::vector<float> viz(2048, 0.0f);
 
   while (!quit && !g_interrupt) {
@@ -227,6 +272,8 @@ int run_app(const Options& opts) {
     }
     const std::string& path = playlist[idx];
     std::string err;
+    double seek_for_track = pending_seek;
+    pending_seek = -1.0;
     auto dec = open_decoder(path, err);
     if (!dec) {
       if (use_tui) {
@@ -253,12 +300,31 @@ int run_app(const Options& opts) {
     }
     played_count++;
     player->set_volume(opts.volume);
-    if (opts.start_seek > 0.0 && played_count == 1) player->request_seek(opts.start_seek);
+    if (seek_for_track >= 0.0) player->request_seek(seek_for_track);
+    std::string track_key = canonical_key(path);
+    std::string save_folder;
+    for (const std::string& fk : folder_keys) {
+      if (is_within_folder(track_key, fk)) {
+        save_folder = fk;
+        break;
+      }
+    }
+    auto save_progress = [&](double pos) {
+      if (!save_folder.empty()) state_store.save(save_folder, track_key, pos);
+    };
+    save_progress(seek_for_track >= 0.0 ? seek_for_track : 0.0);
+    auto last_save = std::chrono::steady_clock::now();
+    auto maybe_periodic_save = [&]() {
+      auto now = std::chrono::steady_clock::now();
+      if (now - last_save >= std::chrono::seconds(1)) {
+        last_save = now;
+        save_progress(player->position());
+      }
+    };
     if (use_tui) {
       tui.set_error("");
-      std::string key = canonical_key(path);
-      tui.update_track_label(key, name);
-      tui.set_playing_path(key);
+      tui.update_track_label(track_key, name);
+      tui.set_playing_path(track_key);
     }
 
     bool change_track = false;
@@ -267,6 +333,7 @@ int run_app(const Options& opts) {
       printf("Playing [%zu/%zu]: %s\n", idx + 1, playlist.size(), name.c_str());
       fflush(stdout);
       while (!player->finished() && !g_interrupt) {
+        maybe_periodic_save();
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
       finished = player->finished();
@@ -299,6 +366,8 @@ int run_app(const Options& opts) {
             tui.set_selected(view_stack.back().selected);
             tui.set_error("");
           }
+        } else if (k == Key::RepeatToggle) {
+          repeat_single = !repeat_single;
         } else if (k == Key::Next) {
           if (idx + 1 < playlist.size()) {
             idx = idx + 1;
@@ -361,19 +430,25 @@ int run_app(const Options& opts) {
         st.duration = player->duration();
         st.volume = player->volume();
         st.paused = player->paused();
+        st.repeat = repeat_single;
         size_t got = player->copy_recent_samples(viz.data(), viz.size());
         tui.draw(st, viz.data(), got, player->output_sample_rate());
+        maybe_periodic_save();
       }
       finished = player->finished();
     }
 
+    save_progress(finished ? 0.0 : player->position());
     player->stop();
     player.reset();
     if (use_tui) tui.clear_playing();
     if (quit || g_interrupt) break;
     if (change_track) continue;
-    if (finished) ++idx;
-    else ++idx;
+    if (finished) {
+      if (!repeat_single) ++idx;
+    } else {
+      ++idx;
+    }
   }
 
   if (use_tui) {
