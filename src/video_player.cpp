@@ -87,10 +87,6 @@ struct VideoTrack::Impl {
           pending.reset();
           continue;
         }
-      } else if (pending->pts < pos - 0.25) {
-        have_pending = false;
-        pending.reset();
-        continue;
       }
 
       bool due = pending->pts <= pos + 0.04;

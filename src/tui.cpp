@@ -522,11 +522,12 @@ void Tui::update_track_label(const std::string& path, const std::string& label) 
 }
 
 void Tui::update_entry_status(const std::string& path, double duration,
-                              bool unreadable) {
+                              bool unreadable, bool is_video) {
   for (TuiEntry& e : impl_->entries) {
     if (!e.is_dir && e.path == path) {
       e.duration = duration;
       e.unreadable = unreadable;
+      e.is_video = is_video;
     }
   }
 }
@@ -1192,27 +1193,27 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       text.assign((size_t)cols, ' ');
     }
     bool is_unreadable = false;
-    if (idx < count) is_unreadable = impl_->entries[idx].unreadable;
-    begin_line();
-    if (is_selected) {
-      if (color) frame += is_unreadable ? "\x1b[7;31m" : "\x1b[7m";
-      frame += text;
-      if (color) frame += "\x1b[0m";
-    } else if (is_unreadable) {
-      if (color) frame += "\x1b[31m";
-      frame += text;
-      if (color) frame += "\x1b[0m";
-    } else if (is_playing) {
-      if (color) frame += "\x1b[32m";
-      frame += text;
-      if (color) frame += "\x1b[0m";
-    } else if (is_dir) {
-      if (color) frame += "\x1b[36m";
-      frame += text;
-      if (color) frame += "\x1b[0m";
-    } else {
-      frame += text;
+    bool is_video_row = false;
+    if (idx < count) {
+      is_unreadable = impl_->entries[idx].unreadable;
+      is_video_row = impl_->entries[idx].is_video;
     }
+    const char* row_style = nullptr;
+    if (is_selected) {
+      row_style = is_unreadable ? "\x1b[7;31m" : "\x1b[7m";
+    } else if (is_unreadable) {
+      row_style = "\x1b[31m";
+    } else if (is_dir) {
+      row_style = "\x1b[36m";
+    } else if (is_playing) {
+      row_style = is_video_row ? "\x1b[1;92m" : "\x1b[1;94m";
+    } else {
+      row_style = is_video_row ? "\x1b[92m" : "\x1b[94m";
+    }
+    begin_line();
+    if (color && row_style) frame += row_style;
+    frame += text;
+    if (color && row_style) frame += "\x1b[0m";
     end_line();
   }
 

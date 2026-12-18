@@ -67,6 +67,66 @@ set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(XPLAY_DAV1D_SOURCES
+  third_party/dav1d/src/cdf.c
+  third_party/dav1d/src/cpu.c
+  third_party/dav1d/src/ctx.c
+  third_party/dav1d/src/data.c
+  third_party/dav1d/src/decode.c
+  third_party/dav1d/src/dequant_tables.c
+  third_party/dav1d/src/getbits.c
+  third_party/dav1d/src/intra_edge.c
+  third_party/dav1d/src/itx_1d.c
+  third_party/dav1d/src/lf_mask.c
+  third_party/dav1d/src/lib.c
+  third_party/dav1d/src/log.c
+  third_party/dav1d/src/mem.c
+  third_party/dav1d/src/msac.c
+  third_party/dav1d/src/obu.c
+  third_party/dav1d/src/pal.c
+  third_party/dav1d/src/picture.c
+  third_party/dav1d/src/qm.c
+  third_party/dav1d/src/ref.c
+  third_party/dav1d/src/refmvs.c
+  third_party/dav1d/src/scan.c
+  third_party/dav1d/src/tables.c
+  third_party/dav1d/src/thread_task.c
+  third_party/dav1d/src/warpmv.c
+  third_party/dav1d/src/wedge.c
+  third_party/dav1d/src/cdef_apply_tmpl.c
+  third_party/dav1d/src/cdef_tmpl.c
+  third_party/dav1d/src/fg_apply_tmpl.c
+  third_party/dav1d/src/filmgrain_tmpl.c
+  third_party/dav1d/src/ipred_prepare_tmpl.c
+  third_party/dav1d/src/ipred_tmpl.c
+  third_party/dav1d/src/itx_tmpl.c
+  third_party/dav1d/src/lf_apply_tmpl.c
+  third_party/dav1d/src/loopfilter_tmpl.c
+  third_party/dav1d/src/looprestoration_tmpl.c
+  third_party/dav1d/src/lr_apply_tmpl.c
+  third_party/dav1d/src/mc_tmpl.c
+  third_party/dav1d/src/recon_tmpl.c)
+add_library(dav1d STATIC ${XPLAY_DAV1D_SOURCES})
+if(WIN32)
+  target_sources(dav1d PRIVATE third_party/dav1d/src/win32/thread.c)
+endif()
+target_include_directories(dav1d
+  PUBLIC third_party/dav1d/include
+  PRIVATE third_party/dav1d third_party/dav1d/src)
+target_compile_definitions(dav1d PRIVATE BITDEPTH=8)
+target_compile_features(dav1d PRIVATE c_std_11)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(dav1d PRIVATE -Wno-incompatible-pointer-types)
+endif()
+if(UNIX AND NOT APPLE)
+  target_link_libraries(dav1d PUBLIC pthread m)
+elseif(APPLE)
+  target_link_libraries(dav1d PUBLIC m)
+endif()
+if(MSVC)
+  target_compile_definitions(dav1d PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 add_subdirectory(third_party/opus EXCLUDE_FROM_ALL)
 
 set(XPLAY_OPENH264_COMMON_SOURCES
@@ -244,7 +304,7 @@ add_library(xplay_core STATIC
   src/video_player.cpp)
 target_include_directories(xplay_core PUBLIC src)
 target_link_libraries(xplay_core PUBLIC
-  xplay_miniaudio ogg vorbis opus vpx openh264 audiohero_aac)
+  xplay_miniaudio ogg vorbis opus vpx openh264 audiohero_aac dav1d)
 if(UNIX AND NOT APPLE)
   target_link_libraries(xplay_core PUBLIC m)
 endif()

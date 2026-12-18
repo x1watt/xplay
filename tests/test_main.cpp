@@ -494,6 +494,7 @@ bool test_videos() {
   if (!test_video_file("test_vp8.webm", VideoCodec::VP8, 160, 90)) ok = false;
   if (!test_video_file("test_vp9.webm", VideoCodec::VP9, 160, 90)) ok = false;
   if (!test_video_file("test_h264.mp4", VideoCodec::H264, 160, 90)) ok = false;
+  if (!test_video_file("test_av1.webm", VideoCodec::AV1, 160, 90)) ok = false;
   return ok;
 }
 

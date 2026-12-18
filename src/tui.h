@@ -58,6 +58,7 @@ struct TuiEntry {
   bool is_dir = false;
   double duration = 0.0;
   bool unreadable = false;
+  bool is_video = false;
 };
 
 struct TuiClick {
@@ -99,7 +100,7 @@ class Tui {
   void set_view(const std::vector<TuiEntry>& entries);
   void update_track_label(const std::string& path, const std::string& label);
   void update_entry_status(const std::string& path, double duration,
-                           bool unreadable);
+                           bool unreadable, bool is_video);
   size_t selected() const;
   void set_selected(size_t index);
   void select_relative(int delta);

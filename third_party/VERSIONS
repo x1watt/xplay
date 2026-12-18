@@ -27,3 +27,7 @@ OpenH264 2.7.0 (decoder-only subset, no assembly)
 Audio Hero Codecs (AAC-LC decoder subset)
   https://github.com/bommerts/Audio-Hero-Codecs
   License: MIT (see audiohero/LICENSE)
+
+dav1d 1.5.5 (AV1 decoder subset, portable C, 8-bit output)
+  https://code.videolan.org/videolan/dav1d
+  License: BSD-2-Clause (see dav1d/LICENSE)

@@ -9,6 +9,8 @@
 #include <vpx/vpx_decoder.h>
 
 #include "codec_api.h"
+#include <dav1d/dav1d.h>
+#include <cerrno>
 
 #include "video_decode.h"
 
@@ -290,12 +292,121 @@ class H264VideoDecoder : public VideoDecoder {
   std::vector<uint8_t> headers_;
 };
 
+class Dav1dVideoDecoder : public VideoDecoder {
+ public:
+  ~Dav1dVideoDecoder() override { close_decoder(); }
+
+  bool init(VideoCodec codec, int /*width*/, int /*height*/,
+            const std::vector<uint8_t>& /*codec_private*/, std::string& error) override {
+    if (codec != VideoCodec::AV1) {
+      error = "not an AV1 stream";
+      return false;
+    }
+    dav1d_default_settings(&settings_);
+    settings_.n_threads = 1;
+    settings_.max_frame_delay = 1;
+    if (dav1d_open(&ctx_, &settings_) != 0 || !ctx_) {
+      ctx_ = nullptr;
+      error = "cannot initialize AV1 decoder";
+      return false;
+    }
+    return true;
+  }
+
+  bool decode(const uint8_t* data, size_t size, double pts,
+              std::vector<VideoFramePtr>& out) override {
+    if (!ctx_) return false;
+    Dav1dData d;
+    memset(&d, 0, sizeof(d));
+    uint8_t* buf = dav1d_data_create(&d, size);
+    if (!buf) return false;
+    memcpy(buf, data, size);
+    int r = dav1d_send_data(ctx_, &d);
+    if (r < 0 && r != DAV1D_ERR(EAGAIN)) {
+      dav1d_data_unref(&d);
+      return false;
+    }
+    if (r == DAV1D_ERR(EAGAIN)) {
+      Dav1dPicture pic;
+      memset(&pic, 0, sizeof(pic));
+      while (dav1d_get_picture(ctx_, &pic) == 0) {
+        emit(pic, pts, out);
+        dav1d_picture_unref(&pic);
+        memset(&pic, 0, sizeof(pic));
+      }
+      r = dav1d_send_data(ctx_, &d);
+      if (r < 0) {
+        dav1d_data_unref(&d);
+        return false;
+      }
+    }
+    for (;;) {
+      Dav1dPicture pic;
+      memset(&pic, 0, sizeof(pic));
+      if (dav1d_get_picture(ctx_, &pic) != 0) break;
+      emit(pic, pts, out);
+      dav1d_picture_unref(&pic);
+    }
+    return true;
+  }
+
+  void reset() override {
+    if (ctx_) dav1d_flush(ctx_);
+  }
+
+ private:
+  void emit(Dav1dPicture& pic, double pts, std::vector<VideoFramePtr>& out) {
+    if (!pic.data[0] || pic.p.bpc != 8) return;
+    if (pic.p.layout != DAV1D_PIXEL_LAYOUT_I420 &&
+        pic.p.layout != DAV1D_PIXEL_LAYOUT_I400) {
+      return;
+    }
+    auto f = std::make_shared<VideoFrame>();
+    f->width = pic.p.w;
+    f->height = pic.p.h;
+    f->chroma_width = (f->width + 1) / 2;
+    f->chroma_height = (f->height + 1) / 2;
+    f->pts = pts;
+    f->y.resize((size_t)f->width * (size_t)f->height);
+    f->u.assign((size_t)f->chroma_width * (size_t)f->chroma_height, 128);
+    f->v.assign((size_t)f->chroma_width * (size_t)f->chroma_height, 128);
+    const uint8_t* ysrc = static_cast<const uint8_t*>(pic.data[0]);
+    for (int row = 0; row < f->height; ++row) {
+      memcpy(&f->y[(size_t)row * (size_t)f->width],
+             ysrc + (size_t)row * (size_t)pic.stride[0], (size_t)f->width);
+    }
+    if (pic.p.layout == DAV1D_PIXEL_LAYOUT_I420 && pic.data[1] && pic.data[2]) {
+      const uint8_t* usrc = static_cast<const uint8_t*>(pic.data[1]);
+      const uint8_t* vsrc = static_cast<const uint8_t*>(pic.data[2]);
+      for (int row = 0; row < f->chroma_height; ++row) {
+        memcpy(&f->u[(size_t)row * (size_t)f->chroma_width],
+               usrc + (size_t)row * (size_t)pic.stride[1],
+               (size_t)f->chroma_width);
+        memcpy(&f->v[(size_t)row * (size_t)f->chroma_width],
+               vsrc + (size_t)row * (size_t)pic.stride[1],
+               (size_t)f->chroma_width);
+      }
+    }
+    out.push_back(std::move(f));
+  }
+  void close_decoder() {
+    if (ctx_) {
+      dav1d_close(&ctx_);
+      ctx_ = nullptr;
+    }
+  }
+
+  Dav1dSettings settings_{};
+  Dav1dContext* ctx_ = nullptr;
+};
+
 class UniversalVideoDecoder : public VideoDecoder {
  public:
   ~UniversalVideoDecoder() override = default;
   bool init(VideoCodec codec, int width, int height,
             const std::vector<uint8_t>& priv, std::string& error) override {
     if (codec == VideoCodec::H264) impl_ = std::make_unique<H264VideoDecoder>();
+    else if (codec == VideoCodec::AV1) impl_ = std::make_unique<Dav1dVideoDecoder>();
     else impl_ = std::make_unique<VpxVideoDecoder>();
     return impl_->init(codec, width, height, priv, error);
   }

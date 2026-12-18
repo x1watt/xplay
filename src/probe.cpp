@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "decoder.h"
+#include "video_demux.h"
 
 struct AsyncProber::State {
   std::mutex m;
@@ -40,6 +41,9 @@ AsyncProber::AsyncProber() : state_(std::make_shared<State>()) {
           } else {
             res.unreadable = true;
           }
+          std::string verr;
+          auto vd = open_video_demuxer(path, verr);
+          res.has_video = (vd != nullptr);
         } catch (...) {
           res.unreadable = true;
         }

@@ -10,6 +10,7 @@
 struct ProbeResult {
   double duration = 0.0;
   bool unreadable = false;
+  bool has_video = false;
 };
 
 class AsyncProber {

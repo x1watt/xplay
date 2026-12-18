@@ -66,32 +66,48 @@ std::string canonical_key(const std::string& path) {
   return p.lexically_normal().string();
 }
 
+bool extension_looks_video(const std::string& path) {
+  size_t dot = path.find_last_of('.');
+  if (dot == std::string::npos) return false;
+  std::string ext = lower_ascii(path.substr(dot + 1));
+  return ext == "webm" || ext == "mkv" || ext == "mp4" || ext == "m4v" || ext == "mov";
+}
+
 void fill_entry_probe(const std::string& key, AsyncProber& prober,
                       const std::unordered_map<std::string, double>& durations,
                       const std::unordered_set<std::string>& unreadable,
-                      double& out_duration, bool& out_unreadable) {
+                      const std::unordered_set<std::string>& videos,
+                      double& out_duration, bool& out_unreadable, bool& out_video,
+                      bool fallback_video_hint) {
   out_unreadable = unreadable.find(key) != unreadable.end();
   auto it = durations.find(key);
   if (it != durations.end()) {
     out_duration = it->second;
+    out_video = videos.find(key) != videos.end();
     return;
   }
   out_duration = 0.0;
+  out_video = fallback_video_hint;
   prober.request(key);
 }
 
 std::vector<TuiEntry> make_tui_entries(
     const std::vector<BrowserEntry>& src, AsyncProber& prober,
     const std::unordered_map<std::string, double>& durations,
-    const std::unordered_set<std::string>& unreadable) {
+    const std::unordered_set<std::string>& unreadable,
+    const std::unordered_set<std::string>& videos) {
   std::vector<TuiEntry> out;
   out.reserve(src.size());
   for (const BrowserEntry& e : src) {
     std::string key = canonical_key(e.path);
     double dur = 0.0;
     bool unr = false;
-    if (!e.is_dir) fill_entry_probe(key, prober, durations, unreadable, dur, unr);
-    out.push_back({e.label, key, e.is_dir, dur, unr});
+    bool vid = false;
+    if (!e.is_dir) {
+      fill_entry_probe(key, prober, durations, unreadable, videos, dur, unr, vid,
+                       extension_looks_video(e.path));
+    }
+    out.push_back({e.label, key, e.is_dir, dur, unr, vid});
   }
   return out;
 }
@@ -100,7 +116,8 @@ bool build_root_entries(const std::vector<std::string>& inputs,
                         std::vector<TuiEntry>& out, std::string& error,
                         AsyncProber& prober,
                         const std::unordered_map<std::string, double>& durations,
-                        const std::unordered_set<std::string>& unreadable) {
+                        const std::unordered_set<std::string>& unreadable,
+                        const std::unordered_set<std::string>& videos) {
   out.clear();
   for (const std::string& arg : inputs) {
     std::error_code ec;
@@ -119,8 +136,10 @@ bool build_root_entries(const std::vector<std::string>& inputs,
         std::string key = canonical_key(f);
         double dur = 0.0;
         bool unr = false;
-        fill_entry_probe(key, prober, durations, unreadable, dur, unr);
-        out.push_back({filename_title(f), key, false, dur, unr});
+        bool vid = false;
+        fill_entry_probe(key, prober, durations, unreadable, videos, dur, unr, vid,
+                         extension_looks_video(f));
+        out.push_back({filename_title(f), key, false, dur, unr, vid});
       }
     }
   }
@@ -276,6 +295,7 @@ int run_app(const Options& opts) {
   std::unordered_map<std::string, size_t> path_index;
   std::unordered_map<std::string, double> duration_cache;
   std::unordered_set<std::string> unreadable_cache;
+  std::unordered_set<std::string> video_cache;
   AsyncProber prober;
   for (size_t i = 0; i < playlist.size(); ++i) {
     path_index[canonical_key(playlist[i])] = i;
@@ -307,8 +327,10 @@ int run_app(const Options& opts) {
         std::string label = item.label.empty() ? filename_title(key) : item.label;
         double dur = 0.0;
         bool unr = false;
-        fill_entry_probe(key, prober, duration_cache, unreadable_cache, dur, unr);
-        out.push_back({label, key, false, dur, unr});
+        bool vid = false;
+        fill_entry_probe(key, prober, duration_cache, unreadable_cache, video_cache,
+                         dur, unr, vid, extension_looks_video(item.path));
+        out.push_back({label, key, false, dur, unr, vid});
       }
       break;
     }
@@ -345,25 +367,30 @@ int run_app(const Options& opts) {
     duration_cache[key] = res.duration;
     if (res.unreadable) unreadable_cache.insert(key);
     else unreadable_cache.erase(key);
+    if (res.has_video) video_cache.insert(key);
+    else video_cache.erase(key);
     auto update_stack = [&](std::vector<ViewState>& stack) {
       for (ViewState& v : stack) {
         for (TuiEntry& e : v.entries) {
           if (!e.is_dir && e.path == key) {
             e.duration = res.duration;
             e.unreadable = res.unreadable;
+            e.is_video = res.has_video;
           }
         }
       }
     };
     update_stack(view_stack);
     update_stack(fav_view_stack);
-    if (use_tui) tui.update_entry_status(key, res.duration, res.unreadable);
+    if (use_tui) {
+      tui.update_entry_status(key, res.duration, res.unreadable, res.has_video);
+    }
   };
   if (use_tui) {
     std::vector<TuiEntry> root_entries;
     std::string rerr;
     if (!build_root_entries(opts.inputs, root_entries, rerr, prober, duration_cache,
-                            unreadable_cache)) {
+                            unreadable_cache, video_cache)) {
       fprintf(stderr, "xplay: %s\n", rerr.c_str());
       return 1;
     }
@@ -375,7 +402,7 @@ int run_app(const Options& opts) {
         std::string lerr;
         if (list_directory_view(opts.inputs[0], sub, lerr)) {
           std::vector<TuiEntry> entries = with_parent_entry(
-              make_tui_entries(sub, prober, duration_cache, unreadable_cache));
+              make_tui_entries(sub, prober, duration_cache, unreadable_cache, video_cache));
           size_t sel = entries.size() > 1 ? 1 : 0;
           view_stack.push_back({entries, sel, ""});
         }
@@ -460,7 +487,10 @@ int run_app(const Options& opts) {
     player->set_volume(opts.volume);
     if (seek_for_track >= 0.0) player->request_seek(seek_for_track);
     std::string track_key = pre_key;
-    apply_probe_update(track_key, ProbeResult{meta.duration, false});
+    bool known_before = duration_cache.find(track_key) != duration_cache.end();
+    bool vhint = known_before ? (video_cache.find(track_key) != video_cache.end())
+                              : extension_looks_video(path);
+    apply_probe_update(track_key, ProbeResult{meta.duration, false, vhint});
     std::string save_folder;
     for (const std::string& fk : folder_keys) {
       if (is_within_folder(track_key, fk)) {
@@ -498,7 +528,10 @@ int run_app(const Options& opts) {
     if (use_tui) {
       std::string video_err;
       video_track = VideoTrack::create(path, video_err);
-      if (video_track) video_track->start(player.get());
+      if (video_track) {
+        apply_probe_update(track_key, ProbeResult{meta.duration, false, true});
+        video_track->start(player.get());
+      }
     }
 
     bool change_track = false;
@@ -607,7 +640,7 @@ int run_app(const Options& opts) {
             std::string lerr;
             if (list_directory_view(e.path, sub, lerr)) {
               std::vector<TuiEntry> entries = with_parent_entry(
-                  make_tui_entries(sub, prober, duration_cache, unreadable_cache));
+                  make_tui_entries(sub, prober, duration_cache, unreadable_cache, video_cache));
               size_t sel = tui.selected();
               view_stack.back().selected = sel;
               size_t new_sel = entries.size() > 1 ? 1 : 0;
@@ -959,7 +992,7 @@ void print_usage(FILE* out) {
           "Usage: xplay [options] <file|directory|playlist.m3u>...\n"
           "\n"
           "Plays audio and video: MP3, FLAC, WAV, Ogg Vorbis/Opus, WebM/MKV\n"
-          "(VP8/VP9 video + Opus/Vorbis audio) and MP4/M4A/MOV (H.264 + AAC).\n"
+          "(VP8/VP9/AV1 video + Opus/Vorbis audio) and MP4/M4A/MOV (H.264 + AAC).\n"
           "Video is rendered as ASCII/ANSI art in the TUI.\n"
           "\n"
           "Options:\n"
