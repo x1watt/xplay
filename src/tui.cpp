@@ -715,7 +715,7 @@ TuiHit Tui::hit_test(int x, int y) const {
     return hit;
   }
   if (y == im.layout_progress_row) {
-    if (im.prog_w > 0 && x >= im.prog_x0 && x < im.prog_x0 + im.prog_w) {
+    if (im.prog_w > 0) {
       hit.target = TuiTarget::Progress;
       double f = ((double)(x - im.prog_x0) + 0.5) / (double)im.prog_w;
       if (f < 0.0) f = 0.0;
@@ -1094,10 +1094,6 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     std::string play_btn = !status.has_track ? "[ Play ]" : (status.paused ? "[ Play ]" : "[ Pause ]");
     std::string next_btn = "[ Next ]";
     std::string transport = prev_btn + " " + play_btn + " " + next_btn;
-    std::string time_str =
-        format_time(status.has_track ? status.position : 0.0) + "/" +
-        (status.has_track && status.duration > 0.0 ? format_time(status.duration)
-                                                    : std::string("--:--"));
     int pct = (int)lround(status.volume * 100.0);
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
@@ -1111,11 +1107,11 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     std::string flags;
     if (status.paused) flags += " PAUSED";
     if (status.repeat) flags += " REPEAT";
-    std::string left_part = time_str + "  " + vol_plain + flags;
+    std::string left_part = vol_plain + flags;
     int gap = 2;
     if ((int)(left_part.size() + gap + transport.size()) > cols && !flags.empty()) {
       flags.clear();
-      left_part = time_str + "  " + vol_plain;
+      left_part = vol_plain;
     }
     if ((int)(left_part.size() + gap + transport.size()) > cols) gap = 1;
     int total_len = (int)left_part.size() + gap + (int)transport.size();
@@ -1127,7 +1123,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     impl_->btn_play_w = (int)play_btn.size();
     impl_->btn_next_x0 = impl_->btn_play_x0 + impl_->btn_play_w + 1;
     impl_->btn_next_w = (int)next_btn.size();
-    impl_->vol_x0 = left_pad + (int)time_str.size() + 2 + 5;
+    impl_->vol_x0 = left_pad + 5;
     impl_->vol_w = bar_cells;
     auto add = [&](const char* sty, const std::string& text) {
       if (color && sty) frame += sty;
@@ -1136,8 +1132,6 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     begin_line();
     if (color) frame += "\x1b[40m";
     if (left_pad > 0) add("\x1b[40;37m", std::string((size_t)left_pad, ' '));
-    add("\x1b[40;1;32m", time_str);
-    add("\x1b[40;37m", "  ");
     add("\x1b[40;36m", "VOL [");
     add("\x1b[40;1;32m", std::string((size_t)filled, '#'));
     add("\x1b[40;90m", std::string((size_t)(bar_cells - filled), '-'));

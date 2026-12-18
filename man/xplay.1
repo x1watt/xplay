@@ -14,11 +14,11 @@ the bottom up with peak markers) for audio-only tracks, or an ASCII
 video area with the same dynamic region for video tracks (height is
 computed from the terminal size and video aspect ratio, leaving room
 for controls and playlist).  Directly underneath the video/equalizer is
-the seek/progress bar, then a right-aligned Winamp-style control line
-containing elapsed/total time, volume, pause/repeat indicators and
-text-labelled transport buttons ([ Prev ], [ Play ]/[ Pause ],
-[ Next ]), followed by the tab bar, with no blank spacer lines between
-the controls.  Below that is a file/folder browser and
+the seek/progress bar (which also displays elapsed and total time),
+then a right-aligned Winamp-style control line containing volume,
+pause/repeat indicators and text-labelled transport buttons
+([ Prev ], [ Play ]/[ Pause ], [ Next ]), followed by the tab bar, with
+no blank spacer lines between the controls.  Below that is a file/folder browser and
 playlist filling the rest of the screen; each track row starts with
 its duration in minutes and seconds in the first column.  Up/Down
 moves the playlist selection.  Enter enters the selected folder or
@@ -145,8 +145,8 @@ Quit.
 .SH MOUSE
 Mouse reporting is enabled in the TUI.  Clicking the previous, play/pause
 and next buttons in the control panel performs those actions.  Clicking
-the progress bar seeks to that position, and clicking the volume bar
-sets the volume.  Clicking the playlist and favorites tabs switches
+anywhere on the progress line seeks to that position, and clicking the
+volume bar sets the volume.  Clicking the playlist and favorites tabs switches
 them.  Clicking a playlist row selects it; double-clicking a folder or
 list row opens it and double-clicking a file row plays it.  Clicking
 the bottom footer toggles the key reference overlay.  The mouse wheel
