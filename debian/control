@@ -1,0 +1,21 @@
+Source: xplay
+Section: sound
+Priority: optional
+Maintainer: Max Brito <maxbrito@pm.me>
+Build-Depends: debhelper-compat (= 13), cmake
+Standards-Version: 4.6.2
+Homepage: https://github.com/x1watt/xplay
+Rules-Requires-Root: no
+
+Package: xplay
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: self-contained command line music player
+ xplay plays music from MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus and
+ WebM/MKA files (audio tracks only) directly from the terminal, with
+ pause, seek, volume, playlist and status display support.
+ .
+ All codec and container code is compiled into the program from bundled
+ source (miniaudio, libogg, libopus and libvorbis). It does not depend
+ on ffmpeg, mpv or vlc, and uses only the operating system audio
+ interface for sound output.
