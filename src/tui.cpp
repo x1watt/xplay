@@ -1155,26 +1155,19 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   end_line();
 
   {
-    std::string tab0 = " playlist ";
-    if (!impl_->tab_playlist_title.empty() && impl_->tab_playlist_title != "playlist") {
-      tab0 = " playlist: " + impl_->tab_playlist_title + " ";
-    }
-    std::string tab1 = " favorites ";
-    if (!impl_->tab_favorites_title.empty() &&
-        impl_->tab_favorites_title != "favorites") {
-      tab1 = " favorites: " + impl_->tab_favorites_title + " ";
-    }
+    const std::string tab0 = "[ playlist ]";
+    const std::string tab1 = "[ favorites ]";
     impl_->tab_playlist_x0 = 0;
     impl_->tab_playlist_w = (int)tab0.size();
     impl_->tab_favorites_x0 = (int)tab0.size() + 1;
     impl_->tab_favorites_w = (int)tab1.size();
     bool a0 = impl_->active_tab == 0;
     begin_line();
-    if (color) frame += a0 ? "\x1b[1;7m" : "\x1b[2m";
+    if (color) frame += a0 ? "\x1b[1;7;36m" : "\x1b[2;37m";
     frame += tab0;
     if (color) frame += "\x1b[0m";
     frame += " ";
-    if (color) frame += !a0 ? "\x1b[1;7m" : "\x1b[2m";
+    if (color) frame += !a0 ? "\x1b[1;7;36m" : "\x1b[2;37m";
     frame += tab1;
     if (color) frame += "\x1b[0m";
     end_line();
