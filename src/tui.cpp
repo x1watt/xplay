@@ -1154,7 +1154,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     } else {
       contents = {
           "Up/Down or k/j   move selection",
-          "Enter            open folder / play track",
+          "Enter            open folder, play/pause track",
           "Backspace or h   go up a folder",
           "Tab              switch playlist / favorites",
           "Space            pause / resume",

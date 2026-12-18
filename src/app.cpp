@@ -604,6 +604,11 @@ int run_app(const Options& opts) {
           idx = target;
           return true;
         }
+        if (startup_paused_active) {
+          startup_paused_active = false;
+          tui.set_error("");
+        }
+        player->toggle_pause();
         return false;
       };
       auto activate_selected = [&]() -> bool {

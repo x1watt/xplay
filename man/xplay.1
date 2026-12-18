@@ -72,7 +72,10 @@ native sample rate and channel count.  No audio device is opened.
 Move the playlist selection.
 .TP
 .B enter
-Enter the selected folder, or play the selected audio file.
+Enter the selected folder, or play the selected audio file.  If the
+selected audio file is already the current track, this toggles
+pause/resume just like the space key (so Enter can start the paused
+initial track).
 .TP
 .B backspace (or h)
 Go up to the parent folder in the browser or favorite list.
