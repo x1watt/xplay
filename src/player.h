@@ -35,6 +35,8 @@ class Player {
 
   double position() const;
   double duration() const;
+  int output_sample_rate() const;
+  size_t copy_recent_samples(float* out, size_t max_samples) const;
   bool finished() const;
   const TrackMeta& meta() const { return meta_; }
   const AudioSpec& spec() const { return native_; }
@@ -45,6 +47,7 @@ class Player {
   static void render_trampoline(void* user, float* out, unsigned frames);
 
   void push_frames_unlocked(const float* src, size_t frames);
+  void append_viz_unlocked(float sample);
   bool pull_frame_unlocked(float* dst);
   size_t ring_free_frames_unlocked() const;
   void reset_resampler_unlocked();
@@ -84,4 +87,8 @@ class Player {
   bool rs_have_cur_ = false;
   bool rs_have_next_ = false;
   double rs_pos_ = 0.0;
+
+  std::vector<float> viz_ring_;
+  size_t viz_write_ = 0;
+  size_t viz_count_ = 0;
 };

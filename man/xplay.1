@@ -8,7 +8,10 @@ xplay \- command line music player for MP3, FLAC, WAV, Ogg, Opus and WebM/MKA au
 .SH DESCRIPTION
 .B xplay
 plays audio files and audio tracks found in WebM, MKA and MKV files.
-It runs in the terminal and shows a one line status display while playing.
+In a terminal it opens a full-screen TUI with an equalizer visualizer
+at the top, the playlist at the bottom, and a status line showing the
+current track, position, duration and volume.  Up/Down moves the
+playlist selection and Enter plays the selected track.
 .PP
 Supported audio formats are MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus, and
 Opus or Vorbis tracks inside WebM, MKA and MKV containers.  Video tracks
@@ -16,9 +19,10 @@ in containers are ignored.  AAC audio (the usual codec in MP4 and M4A
 files) is not included in this build; those files are rejected with a
 clear error message.
 .PP
-When given a directory, xplay plays the supported audio files found
-below that directory in sorted order.  M3U and M3U8 playlists are
-expanded, with relative paths resolved against the playlist location.
+When given a directory, xplay recursively searches that directory and
+all subdirectories and plays every supported audio file found, in
+sorted order.  M3U and M3U8 playlists are expanded, with relative paths
+resolved against the playlist location.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
@@ -53,6 +57,12 @@ Decode the first input to FILE as raw little endian float32 PCM at the
 native sample rate and channel count.  No audio device is opened.
 .SH INTERACTIVE KEYS
 .TP
+.B up arrow, down arrow (or k, j)
+Move the playlist selection.  Enter plays the selected track.
+.TP
+.B enter
+Play the selected playlist track.
+.TP
 .B space
 Pause or resume playback.
 .TP
@@ -76,7 +86,8 @@ Quit.
 .SH EXAMPLES
 .TP
 .B xplay album/
-Play all supported audio files below album/ in sorted order.
+Recursively find and play all supported audio files below album/ in
+sorted order.
 .TP
 .B xplay \-\-loop \-v 80 mix.m3u
 Play a playlist repeatedly at 80 percent volume.

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,21 +21,6 @@ namespace {
 volatile std::sig_atomic_t g_interrupt = 0;
 
 void handle_signal(int) { g_interrupt = 1; }
-
-std::string format_time(double seconds) {
-  if (seconds < 0) seconds = 0;
-  long total = (long)seconds;
-  long h = total / 3600;
-  long m = (total % 3600) / 60;
-  long s = total % 60;
-  char buf[32];
-  if (h > 0) {
-    snprintf(buf, sizeof(buf), "%ld:%02ld:%02ld", h, m, s);
-  } else {
-    snprintf(buf, sizeof(buf), "%02ld:%02ld", m, s);
-  }
-  return buf;
-}
 
 std::string display_name(const std::string& path, const TrackMeta& meta) {
   std::string title = meta.title.empty() ? filename_title(path) : meta.title;
@@ -110,12 +96,7 @@ struct TuiGuard {
   Tui* tui = nullptr;
   bool active = false;
   ~TuiGuard() {
-    if (tui && active) {
-      tui->clear_status();
-      tui->end();
-      fputc('\n', stdout);
-      fflush(stdout);
-    }
+    if (tui && active) tui->end();
   }
 };
 
@@ -147,110 +128,150 @@ int run_app(const Options& opts) {
     tui.begin();
     guard.tui = &tui;
     guard.active = true;
+    std::vector<std::string> labels;
+    labels.reserve(playlist.size());
+    for (const std::string& p : playlist) labels.push_back(filename_title(p));
+    tui.set_playlist(labels);
+    TuiStatus st;
+    st.count = playlist.size();
+    st.has_track = false;
+    tui.draw(st, nullptr, 0, 48000);
   }
 
   size_t idx = 0;
   size_t played_count = 0;
   int exit_code = 0;
   bool quit = false;
+  std::vector<float> viz(2048, 0.0f);
 
-  while (true) {
-    if (g_interrupt) break;
+  while (!quit && !g_interrupt) {
     if (idx >= playlist.size()) {
       if (opts.loop && played_count > 0) {
         idx = 0;
-        continue;
+      } else {
+        break;
       }
-      break;
     }
     const std::string& path = playlist[idx];
     std::string err;
     auto dec = open_decoder(path, err);
     if (!dec) {
-      fprintf(stderr, "xplay: %s: %s\n", path.c_str(), err.c_str());
+      if (use_tui) {
+        tui.set_error(path + ": " + err);
+      } else {
+        fprintf(stderr, "xplay: %s: %s\n", path.c_str(), err.c_str());
+      }
       exit_code = 1;
       ++idx;
       continue;
     }
     TrackMeta meta = dec->meta();
     std::string name = display_name(path, meta);
-    Player player(std::move(dec), opts.null_backend);
-    if (!player.start(err)) {
-      fprintf(stderr, "xplay: %s: %s\n", path.c_str(), err.c_str());
+    auto player = std::make_unique<Player>(std::move(dec), opts.null_backend);
+    if (!player->start(err)) {
+      if (use_tui) {
+        tui.set_error(path + ": " + err);
+      } else {
+        fprintf(stderr, "xplay: %s: %s\n", path.c_str(), err.c_str());
+      }
       exit_code = 1;
       ++idx;
       continue;
     }
     played_count++;
-    player.set_volume(opts.volume);
-    if (opts.start_seek > 0.0 && idx == 0) player.request_seek(opts.start_seek);
+    player->set_volume(opts.volume);
+    if (opts.start_seek > 0.0 && played_count == 1) player->request_seek(opts.start_seek);
+    if (use_tui) {
+      tui.set_error("");
+      tui.update_track_label(idx, name);
+      tui.set_playing(idx);
+      tui.set_selected(idx);
+    }
 
-    bool next_requested = false;
-    bool prev_requested = false;
-
+    bool change_track = false;
+    bool finished = false;
     if (!use_tui) {
       printf("Playing [%zu/%zu]: %s\n", idx + 1, playlist.size(), name.c_str());
       fflush(stdout);
-      while (!player.finished() && !g_interrupt) {
+      while (!player->finished() && !g_interrupt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
+      finished = player->finished();
     } else {
-      while (!player.finished() && !g_interrupt) {
-        Key k = tui.poll_key(100);
+      while (!player->finished() && !g_interrupt) {
+        Key k = tui.poll_key(60);
         if (k == Key::Quit) {
           quit = true;
           break;
-        }
-        if (k == Key::Pause) {
-          player.toggle_pause();
-        } else if (k == Key::SeekForward) {
-          player.seek_relative(5.0);
-        } else if (k == Key::SeekBack) {
-          player.seek_relative(-5.0);
+        } else if (k == Key::Pause) {
+          player->toggle_pause();
         } else if (k == Key::VolumeUp) {
-          player.set_volume(player.volume() + 0.05);
+          player->set_volume(player->volume() + 0.05);
         } else if (k == Key::VolumeDown) {
-          player.set_volume(player.volume() - 0.05);
+          player->set_volume(player->volume() - 0.05);
+        } else if (k == Key::SeekForward) {
+          player->seek_relative(5.0);
+        } else if (k == Key::SeekBack) {
+          player->seek_relative(-5.0);
+        } else if (k == Key::SelectUp) {
+          tui.select_relative(-1);
+        } else if (k == Key::SelectDown) {
+          tui.select_relative(1);
         } else if (k == Key::Next) {
-          next_requested = true;
-          break;
+          if (idx + 1 < playlist.size()) {
+            idx = idx + 1;
+            change_track = true;
+            break;
+          } else if (opts.loop && !playlist.empty()) {
+            idx = 0;
+            change_track = true;
+            break;
+          }
         } else if (k == Key::Prev) {
-          prev_requested = true;
-          break;
+          if (idx > 0) {
+            --idx;
+            change_track = true;
+            break;
+          } else if (opts.loop && !playlist.empty()) {
+            idx = playlist.size() - 1;
+            change_track = true;
+            break;
+          }
+        } else if (k == Key::PlaySelected) {
+          size_t sel = tui.selected();
+          if (sel < playlist.size() && sel != idx) {
+            idx = sel;
+            change_track = true;
+            break;
+          }
         }
-        double dur = player.duration();
-        std::string line = "[" + std::to_string(idx + 1) + "/" +
-                           std::to_string(playlist.size()) + "] " + name + " | " +
-                           format_time(player.position()) + " / " +
-                           (dur > 0 ? format_time(dur) : "--:--") + " | vol " +
-                           std::to_string((int)std::lround(player.volume() * 100.0)) +
-                           "%";
-        if (player.paused()) line += " | PAUSED";
-        tui.show_status(line);
+        TuiStatus st;
+        st.has_track = true;
+        st.index = idx;
+        st.count = playlist.size();
+        st.now_playing = name;
+        st.position = player->position();
+        st.duration = player->duration();
+        st.volume = player->volume();
+        st.paused = player->paused();
+        size_t got = player->copy_recent_samples(viz.data(), viz.size());
+        tui.draw(st, viz.data(), got, player->output_sample_rate());
       }
+      finished = player->finished();
     }
 
-    player.stop();
-    if (use_tui) tui.clear_status();
+    player->stop();
+    player.reset();
+    if (use_tui) tui.clear_playing();
     if (quit || g_interrupt) break;
-    if (prev_requested) {
-      if (idx > 0) --idx;
-      else if (opts.loop && !playlist.empty()) idx = playlist.size() - 1;
-      continue;
-    }
-    if (next_requested) {
-      ++idx;
-      continue;
-    }
-    ++idx;
+    if (change_track) continue;
+    if (finished) ++idx;
+    else ++idx;
   }
 
   if (use_tui) {
-    tui.clear_status();
     tui.end();
     guard.active = false;
-    fputc('\n', stdout);
-    fflush(stdout);
   }
   return exit_code;
 }
@@ -273,7 +294,9 @@ void print_usage(FILE* out) {
           "      --info          print track metadata as key: value lines\n"
           "      --decode-raw F  decode first file to raw float32 PCM file F\n"
           "\n"
-          "Interactive keys:\n"
+          "Interactive keys (full-screen TUI unless --no-tui):\n"
+          "  up / down           move playlist selection\n"
+          "  enter               play selected track\n"
           "  space               pause/resume\n"
           "  left / right        seek back/forward 5 seconds\n"
           "  + / -               volume up/down\n"

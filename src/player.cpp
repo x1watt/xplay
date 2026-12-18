@@ -32,6 +32,9 @@ bool Player::start(std::string& error) {
   ring_read_ = ring_write_ = ring_count_ = 0;
   rs_cur_.assign((size_t)native_.channels, 0.0f);
   rs_next_.assign((size_t)native_.channels, 0.0f);
+  viz_ring_.assign(4096, 0.0f);
+  viz_write_ = 0;
+  viz_count_ = 0;
   reset_resampler_unlocked();
   finished_.store(false);
   decode_eof_ = false;
@@ -118,6 +121,24 @@ double Player::position() const {
 
 double Player::duration() const { return meta_.duration; }
 
+int Player::output_sample_rate() const {
+  std::lock_guard<std::mutex> lk(mtx_);
+  return device_.sample_rate > 0 ? device_.sample_rate : native_.sample_rate;
+}
+
+size_t Player::copy_recent_samples(float* out, size_t max_samples) const {
+  if (!out || max_samples == 0 || viz_ring_.empty()) return 0;
+  std::lock_guard<std::mutex> lk(mtx_);
+  size_t n = std::min(max_samples, viz_count_);
+  if (n == 0) return 0;
+  size_t cap = viz_ring_.size();
+  size_t start = (viz_write_ + cap - n) % cap;
+  size_t first = std::min(n, cap - start);
+  memcpy(out, viz_ring_.data() + start, first * sizeof(float));
+  if (n > first) memcpy(out + first, viz_ring_.data(), (n - first) * sizeof(float));
+  return n;
+}
+
 bool Player::finished() const { return finished_.load(); }
 
 void Player::render_trampoline(void* user, float* out, unsigned frames) {
@@ -140,6 +161,13 @@ void Player::push_frames_unlocked(const float* src, size_t frames) {
   }
   ring_write_ = (ring_write_ + frames) % ring_capacity_frames_;
   ring_count_ += frames;
+}
+
+void Player::append_viz_unlocked(float sample) {
+  if (viz_ring_.empty()) return;
+  viz_ring_[viz_write_] = sample;
+  viz_write_ = (viz_write_ + 1) % viz_ring_.size();
+  if (viz_count_ < viz_ring_.size()) ++viz_count_;
 }
 
 bool Player::pull_frame_unlocked(float* dst) {
@@ -174,6 +202,8 @@ void Player::decode_loop() {
         seeking_ = true;
         ring_read_ = ring_write_ = ring_count_ = 0;
         decode_eof_ = false;
+        viz_write_ = 0;
+        viz_count_ = 0;
         reset_resampler_unlocked();
         cv_.notify_all();
         lk.unlock();
@@ -232,8 +262,12 @@ void Player::render_audio(float* out, unsigned frames) {
     if (take < n) {
       memset(dst + take * ch, 0, (n - take) * ch * sizeof(float));
     }
-    size_t samples = n * ch;
-    for (size_t i = 0; i < samples; ++i) dst[i] *= vol;
+    for (size_t f = 0; f < n; ++f) {
+      float mono = 0.0f;
+      for (size_t c = 0; c < ch; ++c) mono += dst[f * ch + c];
+      append_viz_unlocked(mono / (float)ch);
+      for (size_t c = 0; c < ch; ++c) dst[f * ch + c] *= vol;
+    }
     device_frames_played_ += take;
     if (take > 0) popped = true;
     if (decode_eof_ && ring_count_ == 0) finished_.store(true);
@@ -283,6 +317,7 @@ void Player::render_audio(float* out, unsigned frames) {
         }
       }
       const double frac = rs_pos_;
+      float mono_sum = 0.0f;
       for (size_t c = 0; c < out_ch; ++c) {
         float s0 = 0.0f;
         float s1 = 0.0f;
@@ -303,8 +338,11 @@ void Player::render_audio(float* out, unsigned frames) {
           s0 = rs_cur_[sc];
           s1 = rs_have_next_ ? rs_next_[sc] : s0;
         }
-        out[i * out_ch + c] = (s0 + (s1 - s0) * (float)frac) * vol;
+        float v = s0 + (s1 - s0) * (float)frac;
+        mono_sum += v;
+        out[i * out_ch + c] = v * vol;
       }
+      append_viz_unlocked(mono_sum / (float)out_ch);
       device_frames_played_ += 1;
       rs_pos_ += step;
     }

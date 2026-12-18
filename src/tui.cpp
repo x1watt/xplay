@@ -1,8 +1,13 @@
 #include "tui.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #include <conio.h>
@@ -15,9 +20,149 @@
 #include <unistd.h>
 #endif
 
+namespace {
+
+const size_t kFftSize = 1024;
+const double kPi = 3.14159265358979323846;
+
+std::string format_time(double seconds) {
+  if (seconds < 0.0) seconds = 0.0;
+  long total = (long)seconds;
+  long h = total / 3600;
+  long m = (total % 3600) / 60;
+  long s = total % 60;
+  char buf[32];
+  if (h > 0) {
+    snprintf(buf, sizeof(buf), "%ld:%02ld:%02ld", h, m, s);
+  } else {
+    snprintf(buf, sizeof(buf), "%02ld:%02ld", m, s);
+  }
+  return buf;
+}
+
+std::string sanitize_label(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (unsigned char c : in) {
+    if (c < 0x20 || c == 0x7F) out.push_back(' ');
+    else out.push_back((char)c);
+  }
+  return out;
+}
+
+void fft_radix2(std::vector<float>& re, std::vector<float>& im) {
+  size_t n = re.size();
+  for (size_t i = 1, j = 0; i < n; ++i) {
+    size_t bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      std::swap(re[i], re[j]);
+      std::swap(im[i], im[j]);
+    }
+  }
+  for (size_t len = 2; len <= n; len <<= 1) {
+    double ang = -2.0 * kPi / (double)len;
+    float wr = (float)cos(ang);
+    float wi = (float)sin(ang);
+    for (size_t i = 0; i < n; i += len) {
+      float cr = 1.0f;
+      float ci = 0.0f;
+      size_t half = len >> 1;
+      for (size_t k = 0; k < half; ++k) {
+        float ur = re[i + k];
+        float ui = im[i + k];
+        float xr = re[i + k + half];
+        float xi = im[i + k + half];
+        float vr = xr * cr - xi * ci;
+        float vi = xr * ci + xi * cr;
+        re[i + k] = ur + vr;
+        im[i + k] = ui + vi;
+        re[i + k + half] = ur - vr;
+        im[i + k + half] = ui - vi;
+        float ncr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = ncr;
+      }
+    }
+  }
+}
+
+int terminal_cols() {
+#if defined(_WIN32)
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
+    int w = info.srWindow.Right - info.srWindow.Left + 1;
+    if (w > 0) return w;
+  }
+#else
+  winsize ws{};
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+    return ws.ws_col;
+  }
+#endif
+  const char* cols = getenv("COLUMNS");
+  if (cols && atoi(cols) > 0) return atoi(cols);
+  return 80;
+}
+
+int terminal_rows() {
+#if defined(_WIN32)
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
+    int h = info.srWindow.Bottom - info.srWindow.Top + 1;
+    if (h > 0) return h;
+  }
+#else
+  winsize ws{};
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0) {
+    return ws.ws_row;
+  }
+#endif
+  const char* lines = getenv("LINES");
+  if (lines && atoi(lines) > 0) return atoi(lines);
+  return 24;
+}
+
+Key map_char(int c) {
+  switch (c) {
+    case '\r':
+    case '\n':
+      return Key::PlaySelected;
+    case 'q':
+    case 'Q':
+      return Key::Quit;
+    case ' ':
+      return Key::Pause;
+    case 'n':
+    case 'N':
+      return Key::Next;
+    case 'p':
+    case 'P':
+      return Key::Prev;
+    case '+':
+    case '=':
+      return Key::VolumeUp;
+    case '-':
+    case '_':
+      return Key::VolumeDown;
+    case 'k':
+    case 'K':
+      return Key::SelectUp;
+    case 'j':
+    case 'J':
+      return Key::SelectDown;
+    default:
+      return Key::None;
+  }
+}
+
+}  // namespace
+
 struct Tui::Impl {
   bool interactive = false;
   bool started = false;
+  bool color = true;
 #if defined(_WIN32)
   DWORD orig_in_mode = 0;
   DWORD orig_out_mode = 0;
@@ -26,6 +171,13 @@ struct Tui::Impl {
 #else
   termios orig{};
 #endif
+  std::vector<std::string> labels;
+  size_t selected = 0;
+  size_t playing = std::numeric_limits<size_t>::max();
+  size_t scroll_top = 0;
+  std::string error;
+  std::vector<float> levels;
+  std::vector<float> peaks;
 };
 
 Tui::Tui() : impl_(std::make_unique<Impl>()) {
@@ -34,6 +186,9 @@ Tui::Tui() : impl_(std::make_unique<Impl>()) {
 #else
   impl_->interactive = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 #endif
+  const char* term = getenv("TERM");
+  if (term && strcmp(term, "dumb") == 0) impl_->interactive = false;
+  if (getenv("NO_COLOR") != nullptr) impl_->color = false;
 }
 
 Tui::~Tui() { end(); }
@@ -54,6 +209,10 @@ void Tui::begin() {
     DWORD mode = impl_->orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
     SetConsoleMode(impl_->h_out, mode);
   }
+  DWORD out_mode = 0;
+  if (GetConsoleMode(impl_->h_out, &out_mode)) {
+    SetConsoleOutputCP(CP_UTF8);
+  }
 #else
   if (tcgetattr(STDIN_FILENO, &impl_->orig) == 0) {
     termios raw = impl_->orig;
@@ -64,11 +223,17 @@ void Tui::begin() {
     tcsetattr(STDIN_FILENO, TCSANOW, &raw);
   }
 #endif
+  const char* enter = "\x1b[?1049h\x1b[?25l\x1b[0m\x1b[2J\x1b[H";
+  fwrite(enter, 1, strlen(enter), stdout);
+  fflush(stdout);
   impl_->started = true;
 }
 
 void Tui::end() {
   if (!impl_->started) return;
+  const char* leave = "\x1b[0m\x1b[?25h\x1b[?1049l";
+  fwrite(leave, 1, strlen(leave), stdout);
+  fflush(stdout);
 #if defined(_WIN32)
   if (impl_->h_in && impl_->orig_in_mode) SetConsoleMode(impl_->h_in, impl_->orig_in_mode);
   if (impl_->h_out && impl_->orig_out_mode) SetConsoleMode(impl_->h_out, impl_->orig_out_mode);
@@ -77,34 +242,6 @@ void Tui::end() {
 #endif
   impl_->started = false;
 }
-
-namespace {
-
-Key map_char(int c) {
-  switch (c) {
-    case 'q':
-    case 'Q':
-      return Key::Quit;
-    case ' ':
-      return Key::Pause;
-    case 'n':
-    case 'N':
-      return Key::Next;
-    case 'p':
-    case 'P':
-      return Key::Prev;
-    case '+':
-    case '=':
-      return Key::VolumeUp;
-    case '-':
-    case '_':
-      return Key::VolumeDown;
-    default:
-      return Key::None;
-  }
-}
-
-}  // namespace
 
 Key Tui::poll_key(int timeout_ms) {
   if (!impl_->interactive) return Key::None;
@@ -115,6 +252,8 @@ Key Tui::poll_key(int timeout_ms) {
       int c = _getch();
       if (c == 0 || c == 224) {
         int c2 = _getch();
+        if (c2 == 72) return Key::SelectUp;
+        if (c2 == 80) return Key::SelectDown;
         if (c2 == 75) return Key::SeekBack;
         if (c2 == 77) return Key::SeekForward;
         return Key::None;
@@ -131,7 +270,7 @@ Key Tui::poll_key(int timeout_ms) {
   pfd.events = POLLIN;
   int r = poll(&pfd, 1, timeout_ms);
   if (r <= 0 || !(pfd.revents & POLLIN)) return Key::None;
-  unsigned char buf[32];
+  unsigned char buf[64];
   ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
   if (n <= 0) return Key::None;
   for (ssize_t i = 0; i < n; ++i) {
@@ -139,9 +278,11 @@ Key Tui::poll_key(int timeout_ms) {
     if (c == 27) {
       if (i + 2 < n && (buf[i + 1] == '[' || buf[i + 1] == 'O')) {
         unsigned char code = buf[i + 2];
+        i += 2;
+        if (code == 'A') return Key::SelectUp;
+        if (code == 'B') return Key::SelectDown;
         if (code == 'C') return Key::SeekForward;
         if (code == 'D') return Key::SeekBack;
-        i += 2;
       } else if (i + 1 < n && (buf[i + 1] == '[' || buf[i + 1] == 'O')) {
         i += 1;
       }
@@ -154,39 +295,289 @@ Key Tui::poll_key(int timeout_ms) {
 #endif
 }
 
-int Tui::terminal_width() {
-#if defined(_WIN32)
-  CONSOLE_SCREEN_BUFFER_INFO info;
-  if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
-    int w = info.srWindow.Right - info.srWindow.Left + 1;
-    if (w > 0) return w;
+void Tui::set_playlist(const std::vector<std::string>& labels) {
+  impl_->labels.clear();
+  impl_->labels.reserve(labels.size());
+  for (const std::string& l : labels) impl_->labels.push_back(sanitize_label(l));
+  if (impl_->selected >= impl_->labels.size()) {
+    impl_->selected = impl_->labels.empty() ? 0 : impl_->labels.size() - 1;
   }
-#else
-  winsize ws{};
-  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
-    return ws.ws_col;
-  }
-#endif
-  const char* cols = getenv("COLUMNS");
-  if (cols && atoi(cols) > 0) return atoi(cols);
-  return 80;
+  impl_->scroll_top = 0;
 }
 
-void Tui::show_status(const std::string& line) {
-  if (!impl_->interactive) return;
-  int width = terminal_width();
-  if (width < 1) width = 80;
-  std::string out = line;
-  size_t max_len = (size_t)(width > 1 ? width - 1 : 1);
-  if (out.size() > max_len) out = out.substr(0, max_len);
-  std::string seq = "\r\x1b[K" + out;
-  fwrite(seq.data(), 1, seq.size(), stdout);
-  fflush(stdout);
+void Tui::update_track_label(size_t index, const std::string& label) {
+  if (index < impl_->labels.size()) impl_->labels[index] = sanitize_label(label);
 }
 
-void Tui::clear_status() {
-  if (!impl_->interactive) return;
-  const char* seq = "\r\x1b[K";
-  fwrite(seq, 1, strlen(seq), stdout);
+size_t Tui::selected() const { return impl_->selected; }
+
+void Tui::set_selected(size_t index) {
+  if (impl_->labels.empty()) {
+    impl_->selected = 0;
+    return;
+  }
+  if (index >= impl_->labels.size()) index = impl_->labels.size() - 1;
+  impl_->selected = index;
+}
+
+void Tui::select_relative(int delta) {
+  if (impl_->labels.empty()) return;
+  long s = (long)impl_->selected + (long)delta;
+  if (s < 0) s = 0;
+  if (s >= (long)impl_->labels.size()) s = (long)impl_->labels.size() - 1;
+  impl_->selected = (size_t)s;
+}
+
+void Tui::set_playing(size_t index) { impl_->playing = index; }
+
+void Tui::clear_playing() { impl_->playing = std::numeric_limits<size_t>::max(); }
+
+void Tui::set_error(const std::string& msg) { impl_->error = sanitize_label(msg); }
+
+int Tui::terminal_width() { return terminal_cols(); }
+
+int Tui::terminal_height() { return terminal_rows(); }
+
+void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_count,
+               int sample_rate) {
+  if (!impl_->interactive || !impl_->started) return;
+  int cols = terminal_cols();
+  int rows = terminal_rows();
+  if (cols < 10) cols = 10;
+  if (rows < 4) return;
+
+  const bool color = impl_->color;
+  std::string frame;
+  frame.reserve((size_t)rows * ((size_t)cols + 24) + 64);
+  frame += "\x1b[H";
+  int line_no = 0;
+  auto begin_line = [&]() {
+    if (line_no > 0) frame += "\r\n";
+    ++line_no;
+  };
+  auto end_line = [&]() { frame += "\x1b[K"; };
+
+  if (rows < 6) {
+    std::string line = status.has_track
+                           ? (sanitize_label(status.now_playing) + " " +
+                              format_time(status.position))
+                           : std::string("xplay");
+    if ((int)line.size() > cols) line.resize((size_t)cols);
+    begin_line();
+    frame += line;
+    end_line();
+    fwrite(frame.data(), 1, frame.size(), stdout);
+    fflush(stdout);
+    return;
+  }
+
+  int list_rows = std::max(2, std::min(8, rows / 3));
+  if (list_rows + 5 > rows) list_rows = std::max(1, rows - 5);
+  int eq_rows = rows - list_rows - 3;
+  if (eq_rows < 1) {
+    eq_rows = 1;
+    list_rows = std::max(1, rows - 4);
+  }
+
+  const size_t n = kFftSize;
+  std::vector<float> re(n, 0.0f);
+  std::vector<float> im(n, 0.0f);
+  const bool silence = status.paused || !status.has_track || samples == nullptr ||
+                       sample_count == 0 || sample_rate <= 0;
+  if (!silence) {
+    size_t take = std::min(sample_count, n);
+    const float* src = samples + (sample_count - take);
+    size_t offset = n - take;
+    for (size_t i = 0; i < take; ++i) {
+      float w = 0.5f - 0.5f * (float)cos(2.0 * kPi * (double)(offset + i) / (double)(n - 1));
+      re[offset + i] = src[i] * w;
+    }
+    fft_radix2(re, im);
+  }
+
+  const size_t bins = n / 2;
+  std::vector<float> mags(bins, 0.0f);
+  if (!silence) {
+    for (size_t b = 1; b < bins; ++b) {
+      mags[b] = sqrtf(re[b] * re[b] + im[b] * im[b]);
+    }
+  }
+
+  if (impl_->levels.size() != (size_t)cols) {
+    impl_->levels.assign((size_t)cols, 0.0f);
+    impl_->peaks.assign((size_t)cols, 0.0f);
+  }
+  const double fmin = 30.0;
+  double fmax = (double)sample_rate * 0.5;
+  if (fmax > 16000.0) fmax = 16000.0;
+  if (fmax < fmin * 2.0) fmax = fmin * 2.0;
+  const double ratio = fmax / fmin;
+  const float inv_log = 1.0f / log10f(1.0f + 60.0f);
+  for (int c = 0; c < cols; ++c) {
+    float target = 0.0f;
+    if (!silence) {
+      double f_lo = fmin * pow(ratio, (double)c / (double)cols);
+      double f_hi = fmin * pow(ratio, (double)(c + 1) / (double)cols);
+      int b_lo = (int)floor(f_lo * (double)n / (double)sample_rate);
+      int b_hi = (int)ceil(f_hi * (double)n / (double)sample_rate);
+      if (b_lo < 1) b_lo = 1;
+      if (b_hi >= (int)bins) b_hi = (int)bins - 1;
+      if (b_hi < b_lo) b_hi = b_lo;
+      float mag = 0.0f;
+      for (int b = b_lo; b <= b_hi; ++b) {
+        if (mags[(size_t)b] > mag) mag = mags[(size_t)b];
+      }
+      float norm = 4.0f * mag / (float)n;
+      target = log10f(1.0f + 60.0f * norm) * inv_log;
+      if (target < 0.0f) target = 0.0f;
+      if (target > 1.0f) target = 1.0f;
+    }
+    float level = impl_->levels[(size_t)c];
+    if (target > level) level = target;
+    else level = level * 0.86f + target * 0.14f;
+    if (level < 0.002f) level = 0.0f;
+    impl_->levels[(size_t)c] = level;
+    float peak = impl_->peaks[(size_t)c];
+    if (level > peak) peak = level;
+    else peak = std::max(level, peak - 0.012f);
+    impl_->peaks[(size_t)c] = peak;
+  }
+
+  std::vector<int> bar_h((size_t)cols, 0);
+  std::vector<int> peak_h((size_t)cols, 0);
+  for (int c = 0; c < cols; ++c) {
+    int h = (int)lround((double)impl_->levels[(size_t)c] * (double)eq_rows);
+    if (h < 0) h = 0;
+    if (h > eq_rows) h = eq_rows;
+    bar_h[(size_t)c] = h;
+    int p = (int)lround((double)impl_->peaks[(size_t)c] * (double)eq_rows);
+    if (p < 0) p = 0;
+    if (p > eq_rows) p = eq_rows;
+    peak_h[(size_t)c] = p;
+  }
+
+  for (int r = 0; r < eq_rows; ++r) {
+    int y = eq_rows - 1 - r;
+    double frac = eq_rows > 1 ? (double)y / (double)(eq_rows - 1) : 0.0;
+    const char* color_seq = "";
+    if (color) {
+      if (frac < 0.5) color_seq = "\x1b[32m";
+      else if (frac < 0.8) color_seq = "\x1b[33m";
+      else color_seq = "\x1b[31m";
+    }
+    begin_line();
+    frame += color_seq;
+    for (int c = 0; c < cols; ++c) {
+      int bh = bar_h[(size_t)c];
+      int ph = peak_h[(size_t)c];
+      char ch = ' ';
+      if (y < bh) ch = '#';
+      else if (ph > bh && y == ph - 1) ch = '*';
+      frame.push_back(ch);
+    }
+    if (color) frame += "\x1b[0m";
+    end_line();
+  }
+
+  {
+    std::string sep((size_t)cols, '-');
+    const char* title = " playlist ";
+    if (cols > (int)strlen(title) + 4) {
+      int pos = (cols - (int)strlen(title)) / 2;
+      sep.replace((size_t)pos, strlen(title), title);
+    }
+    begin_line();
+    if (color) frame += "\x1b[36m";
+    frame += sep;
+    if (color) frame += "\x1b[0m";
+    end_line();
+  }
+
+  size_t count = impl_->labels.size();
+  if (count > 0) {
+    if (impl_->selected < impl_->scroll_top) impl_->scroll_top = impl_->selected;
+    if (impl_->selected >= impl_->scroll_top + (size_t)list_rows) {
+      impl_->scroll_top = impl_->selected - (size_t)list_rows + 1;
+    }
+    size_t max_top = count > (size_t)list_rows ? count - (size_t)list_rows : 0;
+    if (impl_->scroll_top > max_top) impl_->scroll_top = max_top;
+  } else {
+    impl_->scroll_top = 0;
+  }
+  for (int r = 0; r < list_rows; ++r) {
+    size_t idx = impl_->scroll_top + (size_t)r;
+    std::string text;
+    bool is_selected = false;
+    bool is_playing = false;
+    if (idx < count) {
+      is_selected = (idx == impl_->selected);
+      is_playing = (idx == impl_->playing);
+      char prefix[48];
+      snprintf(prefix, sizeof(prefix), "%c%3zu %s", is_playing ? '>' : ' ', idx + 1,
+               impl_->labels[idx].c_str());
+      text = prefix;
+      if ((int)text.size() > cols) text.resize((size_t)cols);
+      if ((int)text.size() < cols) text.append((size_t)(cols - (int)text.size()), ' ');
+    } else if (r == 0 && count == 0) {
+      text = " (no tracks)";
+      if ((int)text.size() > cols) text.resize((size_t)cols);
+    } else {
+      text.assign((size_t)cols, ' ');
+    }
+    begin_line();
+    if (is_selected) {
+      if (color) frame += "\x1b[7m";
+      frame += text;
+      if (color) frame += "\x1b[0m";
+    } else if (is_playing) {
+      if (color) frame += "\x1b[32m";
+      frame += text;
+      if (color) frame += "\x1b[0m";
+    } else {
+      frame += text;
+    }
+    end_line();
+  }
+
+  {
+    size_t total = std::max(status.count, count);
+    std::string line;
+    if (status.has_track) {
+      line = "[" + std::to_string(status.index + 1) + "/" + std::to_string(total) +
+             "] " + sanitize_label(status.now_playing) + " | " +
+             format_time(status.position) + " / " +
+             (status.duration > 0.0 ? format_time(status.duration) : std::string("--:--")) +
+             " | vol " +
+             std::to_string((int)lround(status.volume * 100.0)) + "%";
+      if (status.paused) line += " | PAUSED";
+    } else {
+      line = "xplay | stopped";
+    }
+    if ((int)line.size() > cols) line.resize((size_t)cols);
+    if ((int)line.size() < cols) line.append((size_t)(cols - (int)line.size()), ' ');
+    begin_line();
+    if (color) frame += "\x1b[7m";
+    frame += line;
+    if (color) frame += "\x1b[0m";
+    end_line();
+  }
+
+  {
+    std::string line;
+    bool err = !impl_->error.empty();
+    if (err) {
+      line = " ERROR: " + impl_->error;
+    } else {
+      line = "Up/Down select  Enter play  Space pause  Left/Right seek  +/- vol  n/p next/prev  q quit";
+    }
+    if ((int)line.size() > cols) line.resize((size_t)cols);
+    begin_line();
+    if (color) frame += err ? "\x1b[31m" : "\x1b[2m";
+    frame += line;
+    if (color) frame += "\x1b[0m";
+    end_line();
+  }
+
+  fwrite(frame.data(), 1, frame.size(), stdout);
   fflush(stdout);
 }

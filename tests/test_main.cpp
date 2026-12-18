@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "decoder.h"
+#include "playlist.h"
 
 #ifndef FIXTURE_DIR
 #define FIXTURE_DIR "."
@@ -191,6 +192,31 @@ bool test_case(const Case& c) {
   return true;
 }
 
+bool test_recursive_directory() {
+  std::vector<std::string> out;
+  std::string err;
+  if (!expand_playlist_args({FIXTURE_DIR}, out, err)) {
+    fprintf(stderr, "FAIL recursive scan: %s\n", err.c_str());
+    return false;
+  }
+  bool nested_opus = false;
+  bool nested_ogg = false;
+  for (const std::string& p : out) {
+    if (p.find("subdir/deeper/nested.opus") != std::string::npos) nested_opus = true;
+    if (p.find("subdir/mid.ogg") != std::string::npos) nested_ogg = true;
+  }
+  if (!nested_opus || !nested_ogg) {
+    fprintf(stderr, "FAIL recursive scan: nested files missing (count=%zu)\n", out.size());
+    return false;
+  }
+  if (out.size() < 10) {
+    fprintf(stderr, "FAIL recursive scan: too few files (%zu)\n", out.size());
+    return false;
+  }
+  printf("ok recursive folder scan found %zu files\n", out.size());
+  return true;
+}
+
 bool test_aac_error() {
   const char* files[] = {"test_aac.m4a", "test_aac.mp4"};
   for (const char* f : files) {
@@ -217,5 +243,6 @@ int main() {
     if (!test_case(c)) ok = false;
   }
   if (!test_aac_error()) ok = false;
+  if (!test_recursive_directory()) ok = false;
   return ok ? 0 : 1;
 }
