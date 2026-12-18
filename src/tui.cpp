@@ -411,11 +411,11 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     return;
   }
 
-  int eq_rows = std::min(kMaxEqRows, std::max(1, rows - 5));
-  int list_rows = rows - eq_rows - 4;
+  int eq_rows = std::min(kMaxEqRows, std::max(1, rows - 8));
+  int list_rows = rows - eq_rows - 7;
   if (list_rows < 1) {
     list_rows = 1;
-    eq_rows = std::max(1, rows - 5);
+    eq_rows = std::max(1, rows - 8);
   }
 
   const size_t n = kFftSize;
@@ -518,6 +518,9 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     end_line();
   }
 
+  begin_line();
+  end_line();
+
   {
     std::string prev_btn = "[|<]";
     std::string play_btn = !status.has_track ? "[ ]" : (status.paused ? "[||]" : "[>]");
@@ -537,26 +540,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     std::string pct_str = std::to_string(pct) + "%";
     std::string vol_plain =
         "VOL [" + std::string((size_t)bar_cells, '#') + "] " + pct_str;
-    std::string flags;
-    if (status.paused) flags += " PAUSED";
-    if (status.repeat) flags += " REPEAT";
-    auto compute_title_w = [&]() {
-      int fixed = (int)transport.size() + 2 + (int)time_str.size() + 1 +
-                  (int)vol_plain.size() + (int)flags.size();
-      return cols - fixed;
-    };
-    int title_w = compute_title_w();
-    if (title_w < 2) {
-      flags.clear();
-      title_w = compute_title_w();
-    }
-    if (title_w < 0) title_w = 0;
-    std::string title = status.has_track ? sanitize_label(status.now_playing)
-                                         : std::string("xplay");
-    if ((int)title.size() > title_w) title.resize((size_t)title_w);
-    if ((int)title.size() < title_w) {
-      title.append((size_t)(title_w - (int)title.size()), ' ');
-    }
+    std::string left_part = transport + "  " + time_str + "  " + vol_plain;
     auto add = [&](const char* sty, const std::string& text) {
       if (color && sty) frame += sty;
       frame += text;
@@ -570,18 +554,24 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
         play_btn);
     add("\x1b[40;37m", " ");
     add("\x1b[40;36m", next_btn);
-    add("\x1b[40;97m", " " + title + " ");
-    add("\x1b[40;1;32m", time_str);
-    add("\x1b[40;37m", " ");
+    add("\x1b[40;1;32m", "  " + time_str);
+    add("\x1b[40;37m", "  ");
     add("\x1b[40;36m", "VOL [");
     add("\x1b[40;1;32m", std::string((size_t)filled, '#'));
     add("\x1b[40;90m", std::string((size_t)(bar_cells - filled), '-'));
     add("\x1b[40;36m", "] " + pct_str);
     if (status.paused) add("\x1b[40;1;33m", " PAUSED");
     if (status.repeat) add("\x1b[40;1;36m", " REPEAT");
+    int plain_len = (int)left_part.size() +
+                    (status.paused ? (int)strlen(" PAUSED") : 0) +
+                    (status.repeat ? (int)strlen(" REPEAT") : 0);
+    if (plain_len < cols) add("\x1b[40;37m", std::string((size_t)(cols - plain_len), ' '));
     if (color) frame += "\x1b[0m";
     end_line();
   }
+
+  begin_line();
+  end_line();
 
   {
     bool has = status.has_track;
@@ -637,6 +627,9 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (color) frame += "\x1b[0m";
     end_line();
   }
+
+  begin_line();
+  end_line();
 
   {
     std::string sep((size_t)cols, '-');
