@@ -36,8 +36,6 @@ struct VideoTrack::Impl {
       have_pending = false;
       pending.reset();
       force_publish = true;
-      std::lock_guard<std::mutex> lk(frame_mtx);
-      frame.reset();
     };
 
     auto decode_next = [&]() -> bool {
