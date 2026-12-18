@@ -9,15 +9,18 @@ xplay \- command line music player for MP3, FLAC, WAV, Ogg, Opus and WebM/MKA au
 .B xplay
 plays audio files and audio tracks found in WebM, MKA and MKV files.
 In a terminal it opens a full-screen TUI with a compact equalizer
-visualizer (at most five lines) at the top, a file/folder browser and
-playlist filling the rest of the screen, and a status line showing the
-current track, position, duration and volume.  Up/Down moves the
-playlist selection.  Enter enters the selected folder or plays the
-selected file, and Backspace goes up to the parent folder.  When the
-input is a folder, the browser opens inside it and lets you navigate
-its subfolders and audio files.  The last track and playback position
-for each folder input are saved and resumed automatically the next
-time xplay is started on that folder.
+visualizer (at most five lines) at the top, followed by a Winamp-style
+control panel above the playlist: transport buttons, current track
+name, elapsed/total time, volume bar, a seek/progress bar, and pause
+and repeat indicators.  Below that is a file/folder browser and
+playlist filling the rest of the screen; each track row starts with
+its duration in minutes and seconds in the first column.  Up/Down
+moves the playlist selection.  Enter enters the selected folder or
+plays the selected file, and Backspace goes up to the parent folder.
+When the input is a folder, the browser opens inside it and lets you
+navigate its subfolders and audio files.  The last track and playback
+position for each folder input are saved and resumed automatically the
+next time xplay is started on that folder.
 .PP
 Supported audio formats are MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus, and
 Opus or Vorbis tracks inside WebM, MKA and MKV containers.  Video tracks

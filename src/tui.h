@@ -38,6 +38,7 @@ struct TuiEntry {
   std::string label;
   std::string path;
   bool is_dir = false;
+  double duration = 0.0;
 };
 
 class Tui {

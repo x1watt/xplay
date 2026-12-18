@@ -40,6 +40,18 @@ std::string format_time(double seconds) {
   return buf;
 }
 
+std::string format_duration_short(double seconds) {
+  if (seconds <= 0.0) return "--:--";
+  long total = (long)lround(seconds);
+  if (total < 0) total = 0;
+  long m = total / 60;
+  long sec = total % 60;
+  char buf[32];
+  if (m >= 100) snprintf(buf, sizeof(buf), "%ld:%02ld", m, sec);
+  else snprintf(buf, sizeof(buf), "%02ld:%02ld", m, sec);
+  return buf;
+}
+
 std::string sanitize_label(const std::string& in) {
   std::string out;
   out.reserve(in.size());
@@ -399,11 +411,11 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     return;
   }
 
-  int eq_rows = std::min(kMaxEqRows, std::max(1, rows - 4));
-  int list_rows = rows - eq_rows - 3;
+  int eq_rows = std::min(kMaxEqRows, std::max(1, rows - 5));
+  int list_rows = rows - eq_rows - 4;
   if (list_rows < 1) {
     list_rows = 1;
-    eq_rows = std::max(1, rows - 4);
+    eq_rows = std::max(1, rows - 5);
   }
 
   const size_t n = kFftSize;
@@ -507,6 +519,126 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   }
 
   {
+    std::string prev_btn = "[|<]";
+    std::string play_btn = !status.has_track ? "[ ]" : (status.paused ? "[||]" : "[>]");
+    std::string next_btn = "[>|]";
+    std::string transport = prev_btn + " " + play_btn + " " + next_btn;
+    std::string time_str =
+        format_time(status.has_track ? status.position : 0.0) + "/" +
+        (status.has_track && status.duration > 0.0 ? format_time(status.duration)
+                                                    : std::string("--:--"));
+    int pct = (int)lround(status.volume * 100.0);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    const int bar_cells = 10;
+    int filled = (int)lround((double)pct * (double)bar_cells / 100.0);
+    if (filled < 0) filled = 0;
+    if (filled > bar_cells) filled = bar_cells;
+    std::string pct_str = std::to_string(pct) + "%";
+    std::string vol_plain =
+        "VOL [" + std::string((size_t)bar_cells, '#') + "] " + pct_str;
+    std::string flags;
+    if (status.paused) flags += " PAUSED";
+    if (status.repeat) flags += " REPEAT";
+    auto compute_title_w = [&]() {
+      int fixed = (int)transport.size() + 2 + (int)time_str.size() + 1 +
+                  (int)vol_plain.size() + (int)flags.size();
+      return cols - fixed;
+    };
+    int title_w = compute_title_w();
+    if (title_w < 2) {
+      flags.clear();
+      title_w = compute_title_w();
+    }
+    if (title_w < 0) title_w = 0;
+    std::string title = status.has_track ? sanitize_label(status.now_playing)
+                                         : std::string("xplay");
+    if ((int)title.size() > title_w) title.resize((size_t)title_w);
+    if ((int)title.size() < title_w) {
+      title.append((size_t)(title_w - (int)title.size()), ' ');
+    }
+    auto add = [&](const char* sty, const std::string& text) {
+      if (color && sty) frame += sty;
+      frame += text;
+    };
+    begin_line();
+    if (color) frame += "\x1b[40m";
+    add("\x1b[40;36m", prev_btn);
+    add("\x1b[40;37m", " ");
+    add(status.has_track ? (status.paused ? "\x1b[40;1;33m" : "\x1b[40;1;32m")
+                         : "\x1b[40;37m",
+        play_btn);
+    add("\x1b[40;37m", " ");
+    add("\x1b[40;36m", next_btn);
+    add("\x1b[40;97m", " " + title + " ");
+    add("\x1b[40;1;32m", time_str);
+    add("\x1b[40;37m", " ");
+    add("\x1b[40;36m", "VOL [");
+    add("\x1b[40;1;32m", std::string((size_t)filled, '#'));
+    add("\x1b[40;90m", std::string((size_t)(bar_cells - filled), '-'));
+    add("\x1b[40;36m", "] " + pct_str);
+    if (status.paused) add("\x1b[40;1;33m", " PAUSED");
+    if (status.repeat) add("\x1b[40;1;36m", " REPEAT");
+    if (color) frame += "\x1b[0m";
+    end_line();
+  }
+
+  {
+    bool has = status.has_track;
+    std::string elapsed = format_time(has ? status.position : 0.0);
+    std::string total = has && status.duration > 0.0 ? format_time(status.duration)
+                                                       : std::string("--:--");
+    int fixed = 1 + (int)elapsed.size() + 2 + 2 + (int)total.size();
+    int bar_w = cols - fixed;
+    if (bar_w < 5) bar_w = 5;
+    double progress = 0.0;
+    if (has && status.duration > 0.0) {
+      progress = status.position / status.duration;
+      if (progress < 0.0) progress = 0.0;
+      if (progress > 1.0) progress = 1.0;
+    }
+    int f = has ? (int)lround(progress * (double)bar_w) : 0;
+    if (f < 0) f = 0;
+    if (f > bar_w) f = bar_w;
+    std::string filled_part;
+    std::string knob_part;
+    std::string empty_part;
+    if (has) {
+      if (f > 0) {
+        filled_part.assign((size_t)(f - 1), '#');
+        knob_part = ">";
+        empty_part.assign((size_t)(bar_w - f), '-');
+      } else {
+        knob_part = ">";
+        empty_part.assign((size_t)(bar_w - 1), '-');
+      }
+    } else {
+      empty_part.assign((size_t)bar_w, '-');
+    }
+    int plain_len = 1 + (int)elapsed.size() + 2 + (int)filled_part.size() +
+                    (int)knob_part.size() + (int)empty_part.size() + 2 +
+                    (int)total.size();
+    auto padd = [&](const char* sty, const std::string& text) {
+      if (color && sty) frame += sty;
+      frame += text;
+    };
+    begin_line();
+    if (color) frame += "\x1b[40m";
+    padd("\x1b[40;1;32m", " " + elapsed);
+    padd("\x1b[40;36m", " [");
+    if (!filled_part.empty()) padd("\x1b[40;1;32m", filled_part);
+    if (!knob_part.empty()) padd("\x1b[40;1;33m", knob_part);
+    if (!empty_part.empty()) padd("\x1b[40;90m", empty_part);
+    padd("\x1b[40;36m", "] ");
+    padd("\x1b[40;1;32m", total);
+    if (plain_len < cols) {
+      padd("\x1b[40;37m", std::string((size_t)(cols - plain_len), ' '));
+    }
+    if (color) frame += "\x1b[0m";
+    end_line();
+  }
+
+  {
     std::string sep((size_t)cols, '-');
     const char* title = " playlist ";
     if (cols > (int)strlen(title) + 4) {
@@ -542,9 +674,12 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       is_selected = (idx == impl_->selected);
       is_playing = impl_->has_playing && !e.is_dir && e.path == impl_->playing_path;
       is_dir = e.is_dir;
-      char prefix[48];
-      snprintf(prefix, sizeof(prefix), "%c%3zu ", is_playing ? '>' : ' ', idx + 1);
-      text = std::string(prefix) + e.label + (e.is_dir ? "/" : "");
+      std::string dur_str = e.is_dir ? std::string() : format_duration_short(e.duration);
+      std::string row_label = e.label + (e.is_dir ? "/" : "");
+      char prefix[96];
+      snprintf(prefix, sizeof(prefix), "%6s %c%3zu ", dur_str.c_str(),
+               is_playing ? '>' : ' ', idx + 1);
+      text = std::string(prefix) + row_label;
       if ((int)text.size() > cols) text.resize((size_t)cols);
       if ((int)text.size() < cols) text.append((size_t)(cols - (int)text.size()), ' ');
     } else if (r == 0 && count == 0) {
@@ -569,30 +704,6 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     } else {
       frame += text;
     }
-    end_line();
-  }
-
-  {
-    size_t total = std::max(status.count, count);
-    std::string line;
-    if (status.has_track) {
-      line = "[" + std::to_string(status.index + 1) + "/" + std::to_string(total) +
-             "] " + sanitize_label(status.now_playing) + " | " +
-             format_time(status.position) + " / " +
-             (status.duration > 0.0 ? format_time(status.duration) : std::string("--:--")) +
-             " | vol " +
-             std::to_string((int)lround(status.volume * 100.0)) + "%";
-      if (status.paused) line += " | PAUSED";
-      if (status.repeat) line += " | REPEAT";
-    } else {
-      line = "xplay | stopped";
-    }
-    if ((int)line.size() > cols) line.resize((size_t)cols);
-    if ((int)line.size() < cols) line.append((size_t)(cols - (int)line.size()), ' ');
-    begin_line();
-    if (color) frame += "\x1b[7m";
-    frame += line;
-    if (color) frame += "\x1b[0m";
     end_line();
   }
 

@@ -36,24 +36,41 @@ std::string canonical_key(const std::string& path) {
   return p.lexically_normal().string();
 }
 
-std::vector<TuiEntry> make_tui_entries(const std::vector<BrowserEntry>& src) {
+double duration_for_path(const std::string& path,
+                         std::unordered_map<std::string, double>& cache) {
+  std::string key = canonical_key(path);
+  auto it = cache.find(key);
+  if (it != cache.end()) return it->second;
+  std::string err;
+  auto dec = open_decoder(key, err);
+  double d = dec ? dec->meta().duration : 0.0;
+  cache[key] = d;
+  return d;
+}
+
+std::vector<TuiEntry> make_tui_entries(
+    const std::vector<BrowserEntry>& src,
+    std::unordered_map<std::string, double>& cache) {
   std::vector<TuiEntry> out;
   out.reserve(src.size());
   for (const BrowserEntry& e : src) {
-    out.push_back({e.label, canonical_key(e.path), e.is_dir});
+    std::string key = canonical_key(e.path);
+    double dur = e.is_dir ? 0.0 : duration_for_path(key, cache);
+    out.push_back({e.label, key, e.is_dir, dur});
   }
   return out;
 }
 
 bool build_root_entries(const std::vector<std::string>& inputs,
-                        std::vector<TuiEntry>& out, std::string& error) {
+                        std::vector<TuiEntry>& out, std::string& error,
+                        std::unordered_map<std::string, double>& cache) {
   out.clear();
   for (const std::string& arg : inputs) {
     std::error_code ec;
     if (fs::is_directory(arg, ec) && !ec) {
       std::string name = fs::path(arg).filename().string();
       if (name.empty()) name = arg;
-      out.push_back({name, canonical_key(arg), true});
+      out.push_back({name, canonical_key(arg), true, 0.0});
     } else {
       std::vector<std::string> files;
       std::string e;
@@ -62,7 +79,8 @@ bool build_root_entries(const std::vector<std::string>& inputs,
         return false;
       }
       for (const std::string& f : files) {
-        out.push_back({filename_title(f), canonical_key(f), false});
+        std::string key = canonical_key(f);
+        out.push_back({filename_title(f), key, false, duration_for_path(key, cache)});
       }
     }
   }
@@ -183,6 +201,7 @@ int run_app(const Options& opts) {
   }
 
   std::unordered_map<std::string, size_t> path_index;
+  std::unordered_map<std::string, double> duration_cache;
   for (size_t i = 0; i < playlist.size(); ++i) {
     path_index[canonical_key(playlist[i])] = i;
   }
@@ -220,7 +239,7 @@ int run_app(const Options& opts) {
   if (use_tui) {
     std::vector<TuiEntry> root_entries;
     std::string rerr;
-    if (!build_root_entries(opts.inputs, root_entries, rerr)) {
+    if (!build_root_entries(opts.inputs, root_entries, rerr, duration_cache)) {
       fprintf(stderr, "xplay: %s\n", rerr.c_str());
       return 1;
     }
@@ -231,7 +250,7 @@ int run_app(const Options& opts) {
         std::vector<BrowserEntry> sub;
         std::string lerr;
         if (list_directory_view(opts.inputs[0], sub, lerr)) {
-          view_stack.push_back({make_tui_entries(sub), 0});
+          view_stack.push_back({make_tui_entries(sub, duration_cache), 0});
         }
       }
     }
@@ -302,6 +321,7 @@ int run_app(const Options& opts) {
     player->set_volume(opts.volume);
     if (seek_for_track >= 0.0) player->request_seek(seek_for_track);
     std::string track_key = canonical_key(path);
+    duration_cache[track_key] = meta.duration;
     std::string save_folder;
     for (const std::string& fk : folder_keys) {
       if (is_within_folder(track_key, fk)) {
@@ -399,7 +419,7 @@ int run_app(const Options& opts) {
                 std::string lerr;
                 if (list_directory_view(e.path, sub, lerr)) {
                   view_stack.back().selected = sel;
-                  view_stack.push_back({make_tui_entries(sub), 0});
+                  view_stack.push_back({make_tui_entries(sub, duration_cache), 0});
                   tui.set_view(view_stack.back().entries);
                   tui.set_selected(0);
                   tui.set_error("");
