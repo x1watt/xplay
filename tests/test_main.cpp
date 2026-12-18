@@ -217,6 +217,31 @@ bool test_recursive_directory() {
   return true;
 }
 
+bool test_directory_view() {
+  std::vector<BrowserEntry> entries;
+  std::string err;
+  std::string dir = std::string(FIXTURE_DIR) + "/subdir";
+  if (!list_directory_view(dir, entries, err)) {
+    fprintf(stderr, "FAIL directory view: %s\n", err.c_str());
+    return false;
+  }
+  int dir_pos = -1;
+  int file_pos = -1;
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (entries[i].is_dir && entries[i].label == "deeper") dir_pos = (int)i;
+    if (!entries[i].is_dir && entries[i].path.find("mid.ogg") != std::string::npos) {
+      file_pos = (int)i;
+    }
+  }
+  if (dir_pos < 0 || file_pos < 0 || dir_pos >= file_pos) {
+    fprintf(stderr, "FAIL directory view ordering (dir_pos=%d file_pos=%d count=%zu)\n",
+            dir_pos, file_pos, entries.size());
+    return false;
+  }
+  printf("ok directory view lists folders before files\n");
+  return true;
+}
+
 bool test_aac_error() {
   const char* files[] = {"test_aac.m4a", "test_aac.mp4"};
   for (const char* f : files) {
@@ -244,5 +269,6 @@ int main() {
   }
   if (!test_aac_error()) ok = false;
   if (!test_recursive_directory()) ok = false;
+  if (!test_directory_view()) ok = false;
   return ok ? 0 : 1;
 }

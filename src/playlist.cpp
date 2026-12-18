@@ -6,6 +6,7 @@
 #include <fstream>
 #include <system_error>
 
+#include "decoder.h"
 #include "util.h"
 
 namespace fs = std::filesystem;
@@ -93,6 +94,41 @@ bool expand_one(const std::string& arg, std::vector<std::string>& out,
 }
 
 }  // namespace
+
+bool list_directory_view(const std::string& dir, std::vector<BrowserEntry>& out,
+                         std::string& error) {
+  out.clear();
+  std::error_code ec;
+  fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec);
+  if (ec) {
+    error = "cannot open directory: " + dir;
+    return false;
+  }
+  std::vector<BrowserEntry> dirs;
+  std::vector<BrowserEntry> files;
+  fs::directory_iterator end;
+  for (; it != end; it.increment(ec)) {
+    if (ec) break;
+    std::string name = it->path().filename().string();
+    if (name.empty() || name[0] == '.') continue;
+    std::error_code ec2;
+    if (it->is_directory(ec2) && !ec2) {
+      dirs.push_back({name, it->path().string(), true});
+    } else if (it->is_regular_file(ec2) && !ec2) {
+      std::string p = it->path().string();
+      if (is_audio_extension(p)) files.push_back({filename_title(p), p, false});
+    }
+  }
+  auto cmp = [](const BrowserEntry& a, const BrowserEntry& b) {
+    return lower_ascii(a.label) < lower_ascii(b.label);
+  };
+  std::sort(dirs.begin(), dirs.end(), cmp);
+  std::sort(files.begin(), files.end(), cmp);
+  out.reserve(dirs.size() + files.size());
+  out.insert(out.end(), dirs.begin(), dirs.end());
+  out.insert(out.end(), files.begin(), files.end());
+  return true;
+}
 
 bool expand_playlist_args(const std::vector<std::string>& args,
                           std::vector<std::string>& out, std::string& error) {

@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -24,6 +23,7 @@ namespace {
 
 const size_t kFftSize = 1024;
 const double kPi = 3.14159265358979323846;
+const int kMaxEqRows = 5;
 
 std::string format_time(double seconds) {
   if (seconds < 0.0) seconds = 0.0;
@@ -152,6 +152,11 @@ Key map_char(int c) {
     case 'j':
     case 'J':
       return Key::SelectDown;
+    case 8:
+    case 127:
+    case 'h':
+    case 'H':
+      return Key::Back;
     default:
       return Key::None;
   }
@@ -171,10 +176,11 @@ struct Tui::Impl {
 #else
   termios orig{};
 #endif
-  std::vector<std::string> labels;
+  std::vector<TuiEntry> entries;
   size_t selected = 0;
-  size_t playing = std::numeric_limits<size_t>::max();
   size_t scroll_top = 0;
+  bool has_playing = false;
+  std::string playing_path;
   std::string error;
   std::vector<float> levels;
   std::vector<float> peaks;
@@ -295,42 +301,61 @@ Key Tui::poll_key(int timeout_ms) {
 #endif
 }
 
-void Tui::set_playlist(const std::vector<std::string>& labels) {
-  impl_->labels.clear();
-  impl_->labels.reserve(labels.size());
-  for (const std::string& l : labels) impl_->labels.push_back(sanitize_label(l));
-  if (impl_->selected >= impl_->labels.size()) {
-    impl_->selected = impl_->labels.empty() ? 0 : impl_->labels.size() - 1;
+void Tui::set_view(const std::vector<TuiEntry>& entries) {
+  impl_->entries.clear();
+  impl_->entries.reserve(entries.size());
+  for (const TuiEntry& e : entries) {
+    TuiEntry c = e;
+    c.label = sanitize_label(e.label);
+    impl_->entries.push_back(c);
   }
-  impl_->scroll_top = 0;
+  if (impl_->entries.empty()) {
+    impl_->selected = 0;
+    impl_->scroll_top = 0;
+  } else if (impl_->selected >= impl_->entries.size()) {
+    impl_->selected = impl_->entries.size() - 1;
+    impl_->scroll_top = 0;
+  }
 }
 
-void Tui::update_track_label(size_t index, const std::string& label) {
-  if (index < impl_->labels.size()) impl_->labels[index] = sanitize_label(label);
+void Tui::update_track_label(const std::string& path, const std::string& label) {
+  std::string clean = sanitize_label(label);
+  for (TuiEntry& e : impl_->entries) {
+    if (!e.is_dir && e.path == path) {
+      e.label = clean;
+      return;
+    }
+  }
 }
 
 size_t Tui::selected() const { return impl_->selected; }
 
 void Tui::set_selected(size_t index) {
-  if (impl_->labels.empty()) {
+  if (impl_->entries.empty()) {
     impl_->selected = 0;
     return;
   }
-  if (index >= impl_->labels.size()) index = impl_->labels.size() - 1;
+  if (index >= impl_->entries.size()) index = impl_->entries.size() - 1;
   impl_->selected = index;
 }
 
 void Tui::select_relative(int delta) {
-  if (impl_->labels.empty()) return;
+  if (impl_->entries.empty()) return;
   long s = (long)impl_->selected + (long)delta;
   if (s < 0) s = 0;
-  if (s >= (long)impl_->labels.size()) s = (long)impl_->labels.size() - 1;
+  if (s >= (long)impl_->entries.size()) s = (long)impl_->entries.size() - 1;
   impl_->selected = (size_t)s;
 }
 
-void Tui::set_playing(size_t index) { impl_->playing = index; }
+void Tui::set_playing_path(const std::string& path) {
+  impl_->playing_path = path;
+  impl_->has_playing = true;
+}
 
-void Tui::clear_playing() { impl_->playing = std::numeric_limits<size_t>::max(); }
+void Tui::clear_playing() {
+  impl_->has_playing = false;
+  impl_->playing_path.clear();
+}
 
 void Tui::set_error(const std::string& msg) { impl_->error = sanitize_label(msg); }
 
@@ -371,12 +396,11 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     return;
   }
 
-  int list_rows = std::max(2, std::min(8, rows / 3));
-  if (list_rows + 5 > rows) list_rows = std::max(1, rows - 5);
-  int eq_rows = rows - list_rows - 3;
-  if (eq_rows < 1) {
-    eq_rows = 1;
-    list_rows = std::max(1, rows - 4);
+  int eq_rows = std::min(kMaxEqRows, std::max(1, rows - 4));
+  int list_rows = rows - eq_rows - 3;
+  if (list_rows < 1) {
+    list_rows = 1;
+    eq_rows = std::max(1, rows - 4);
   }
 
   const size_t n = kFftSize;
@@ -493,7 +517,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     end_line();
   }
 
-  size_t count = impl_->labels.size();
+  size_t count = impl_->entries.size();
   if (count > 0) {
     if (impl_->selected < impl_->scroll_top) impl_->scroll_top = impl_->selected;
     if (impl_->selected >= impl_->scroll_top + (size_t)list_rows) {
@@ -509,17 +533,19 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     std::string text;
     bool is_selected = false;
     bool is_playing = false;
+    bool is_dir = false;
     if (idx < count) {
+      const TuiEntry& e = impl_->entries[idx];
       is_selected = (idx == impl_->selected);
-      is_playing = (idx == impl_->playing);
+      is_playing = impl_->has_playing && !e.is_dir && e.path == impl_->playing_path;
+      is_dir = e.is_dir;
       char prefix[48];
-      snprintf(prefix, sizeof(prefix), "%c%3zu %s", is_playing ? '>' : ' ', idx + 1,
-               impl_->labels[idx].c_str());
-      text = prefix;
+      snprintf(prefix, sizeof(prefix), "%c%3zu ", is_playing ? '>' : ' ', idx + 1);
+      text = std::string(prefix) + e.label + (e.is_dir ? "/" : "");
       if ((int)text.size() > cols) text.resize((size_t)cols);
       if ((int)text.size() < cols) text.append((size_t)(cols - (int)text.size()), ' ');
     } else if (r == 0 && count == 0) {
-      text = " (no tracks)";
+      text = " (empty folder)";
       if ((int)text.size() > cols) text.resize((size_t)cols);
     } else {
       text.assign((size_t)cols, ' ');
@@ -531,6 +557,10 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       if (color) frame += "\x1b[0m";
     } else if (is_playing) {
       if (color) frame += "\x1b[32m";
+      frame += text;
+      if (color) frame += "\x1b[0m";
+    } else if (is_dir) {
+      if (color) frame += "\x1b[36m";
       frame += text;
       if (color) frame += "\x1b[0m";
     } else {
@@ -568,7 +598,8 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (err) {
       line = " ERROR: " + impl_->error;
     } else {
-      line = "Up/Down select  Enter play  Space pause  Left/Right seek  +/- vol  n/p next/prev  q quit";
+      line =
+          "Up/Dn sel  Ent open  Bksp up  Spc pause  <> seek  +/- vol  n/p next/prev  q quit";
     }
     if ((int)line.size() > cols) line.resize((size_t)cols);
     begin_line();

@@ -17,7 +17,8 @@ enum class Key {
   Prev,
   SelectUp,
   SelectDown,
-  PlaySelected
+  PlaySelected,
+  Back
 };
 
 struct TuiStatus {
@@ -29,6 +30,12 @@ struct TuiStatus {
   double duration = 0.0;
   double volume = 1.0;
   bool paused = false;
+};
+
+struct TuiEntry {
+  std::string label;
+  std::string path;
+  bool is_dir = false;
 };
 
 class Tui {
@@ -43,12 +50,12 @@ class Tui {
   void end();
   Key poll_key(int timeout_ms);
 
-  void set_playlist(const std::vector<std::string>& labels);
-  void update_track_label(size_t index, const std::string& label);
+  void set_view(const std::vector<TuiEntry>& entries);
+  void update_track_label(const std::string& path, const std::string& label);
   size_t selected() const;
   void set_selected(size_t index);
   void select_relative(int delta);
-  void set_playing(size_t index);
+  void set_playing_path(const std::string& path);
   void clear_playing();
   void set_error(const std::string& msg);
 

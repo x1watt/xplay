@@ -6,9 +6,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "decoder.h"
@@ -18,7 +20,58 @@
 
 namespace {
 
+namespace fs = std::filesystem;
+
 volatile std::sig_atomic_t g_interrupt = 0;
+
+std::string canonical_key(const std::string& path) {
+  std::error_code ec;
+  fs::path p = fs::weakly_canonical(path, ec);
+  if (ec || p.empty()) {
+    ec.clear();
+    p = fs::absolute(path, ec);
+  }
+  if (ec) return path;
+  return p.lexically_normal().string();
+}
+
+std::vector<TuiEntry> make_tui_entries(const std::vector<BrowserEntry>& src) {
+  std::vector<TuiEntry> out;
+  out.reserve(src.size());
+  for (const BrowserEntry& e : src) {
+    out.push_back({e.label, canonical_key(e.path), e.is_dir});
+  }
+  return out;
+}
+
+bool build_root_entries(const std::vector<std::string>& inputs,
+                        std::vector<TuiEntry>& out, std::string& error) {
+  out.clear();
+  for (const std::string& arg : inputs) {
+    std::error_code ec;
+    if (fs::is_directory(arg, ec) && !ec) {
+      std::string name = fs::path(arg).filename().string();
+      if (name.empty()) name = arg;
+      out.push_back({name, canonical_key(arg), true});
+    } else {
+      std::vector<std::string> files;
+      std::string e;
+      if (!expand_playlist_args({arg}, files, e)) {
+        error = e;
+        return false;
+      }
+      for (const std::string& f : files) {
+        out.push_back({filename_title(f), canonical_key(f), false});
+      }
+    }
+  }
+  return true;
+}
+
+struct ViewState {
+  std::vector<TuiEntry> entries;
+  size_t selected = 0;
+};
 
 void handle_signal(int) { g_interrupt = 1; }
 
@@ -124,14 +177,34 @@ int run_app(const Options& opts) {
   Tui tui;
   bool use_tui = tui.interactive() && !opts.no_tui;
   TuiGuard guard;
+  std::vector<ViewState> view_stack;
+  std::unordered_map<std::string, size_t> path_index;
   if (use_tui) {
+    for (size_t i = 0; i < playlist.size(); ++i) {
+      path_index[canonical_key(playlist[i])] = i;
+    }
+    std::vector<TuiEntry> root_entries;
+    std::string rerr;
+    if (!build_root_entries(opts.inputs, root_entries, rerr)) {
+      fprintf(stderr, "xplay: %s\n", rerr.c_str());
+      return 1;
+    }
+    view_stack.push_back({root_entries, 0});
+    if (opts.inputs.size() == 1) {
+      std::error_code ec;
+      if (fs::is_directory(opts.inputs[0], ec) && !ec) {
+        std::vector<BrowserEntry> sub;
+        std::string lerr;
+        if (list_directory_view(opts.inputs[0], sub, lerr)) {
+          view_stack.push_back({make_tui_entries(sub), 0});
+        }
+      }
+    }
     tui.begin();
     guard.tui = &tui;
     guard.active = true;
-    std::vector<std::string> labels;
-    labels.reserve(playlist.size());
-    for (const std::string& p : playlist) labels.push_back(filename_title(p));
-    tui.set_playlist(labels);
+    tui.set_view(view_stack.back().entries);
+    tui.set_selected(view_stack.back().selected);
     TuiStatus st;
     st.count = playlist.size();
     st.has_track = false;
@@ -183,9 +256,9 @@ int run_app(const Options& opts) {
     if (opts.start_seek > 0.0 && played_count == 1) player->request_seek(opts.start_seek);
     if (use_tui) {
       tui.set_error("");
-      tui.update_track_label(idx, name);
-      tui.set_playing(idx);
-      tui.set_selected(idx);
+      std::string key = canonical_key(path);
+      tui.update_track_label(key, name);
+      tui.set_playing_path(key);
     }
 
     bool change_track = false;
@@ -215,8 +288,17 @@ int run_app(const Options& opts) {
           player->seek_relative(-5.0);
         } else if (k == Key::SelectUp) {
           tui.select_relative(-1);
+          if (!view_stack.empty()) view_stack.back().selected = tui.selected();
         } else if (k == Key::SelectDown) {
           tui.select_relative(1);
+          if (!view_stack.empty()) view_stack.back().selected = tui.selected();
+        } else if (k == Key::Back) {
+          if (view_stack.size() > 1) {
+            view_stack.pop_back();
+            tui.set_view(view_stack.back().entries);
+            tui.set_selected(view_stack.back().selected);
+            tui.set_error("");
+          }
         } else if (k == Key::Next) {
           if (idx + 1 < playlist.size()) {
             idx = idx + 1;
@@ -238,11 +320,36 @@ int run_app(const Options& opts) {
             break;
           }
         } else if (k == Key::PlaySelected) {
-          size_t sel = tui.selected();
-          if (sel < playlist.size() && sel != idx) {
-            idx = sel;
-            change_track = true;
-            break;
+          if (!view_stack.empty()) {
+            const ViewState& view = view_stack.back();
+            size_t sel = tui.selected();
+            if (sel < view.entries.size()) {
+              const TuiEntry& e = view.entries[sel];
+              if (e.is_dir) {
+                std::vector<BrowserEntry> sub;
+                std::string lerr;
+                if (list_directory_view(e.path, sub, lerr)) {
+                  view_stack.back().selected = sel;
+                  view_stack.push_back({make_tui_entries(sub), 0});
+                  tui.set_view(view_stack.back().entries);
+                  tui.set_selected(0);
+                  tui.set_error("");
+                } else {
+                  tui.set_error(lerr);
+                }
+              } else {
+                auto it = path_index.find(e.path);
+                if (it != path_index.end()) {
+                  if (it->second != idx) {
+                    idx = it->second;
+                    change_track = true;
+                    break;
+                  }
+                } else {
+                  tui.set_error("track not found in playlist: " + e.path);
+                }
+              }
+            }
           }
         }
         TuiStatus st;
@@ -296,7 +403,8 @@ void print_usage(FILE* out) {
           "\n"
           "Interactive keys (full-screen TUI unless --no-tui):\n"
           "  up / down           move playlist selection\n"
-          "  enter               play selected track\n"
+          "  enter               enter folder or play selected track\n"
+          "  backspace           go up to parent folder\n"
           "  space               pause/resume\n"
           "  left / right        seek back/forward 5 seconds\n"
           "  + / -               volume up/down\n"
