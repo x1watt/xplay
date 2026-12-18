@@ -37,7 +37,8 @@ enum class Key {
   Digit9,
   TextInput,
   ScrollUp,
-  ScrollDown
+  ScrollDown,
+  NewFolder
 };
 
 struct TuiStatus {
@@ -78,7 +79,8 @@ enum class TuiTarget {
   PlaylistRow,
   Footer,
   TabPlaylist,
-  TabFavorites
+  TabFavorites,
+  Video
 };
 
 struct TuiHit {

@@ -156,6 +156,7 @@ struct ViewState {
   size_t selected = 0;
   std::string list_name;
   std::string title;
+  std::string dir_path;
 };
 
 bool is_within_folder(const std::string& track_key, const std::string& folder_key) {
@@ -459,7 +460,7 @@ int run_app(const Options& opts) {
       }
     }
     if (sel == static_cast<size_t>(-1)) return false;
-    new_stack.push_back({entries, sel, "", folder_label});
+    new_stack.push_back({entries, sel, "", folder_label, folder_key});
     for (size_t ci = 0; ci + 1 < comps.size(); ++ci) {
       current_dir = (fs::path(current_dir) / comps[ci]).string();
       sub.clear();
@@ -477,7 +478,7 @@ int run_app(const Options& opts) {
         }
       }
       if (sel == static_cast<size_t>(-1)) return false;
-      new_stack.push_back({entries, sel, "", comps[ci]});
+      new_stack.push_back({entries, sel, "", comps[ci], current_dir});
     }
     view_stack = std::move(new_stack);
     favorites_tab = false;
@@ -497,7 +498,7 @@ int run_app(const Options& opts) {
       fprintf(stderr, "xplay: %s\n", rerr.c_str());
       return 1;
     }
-    view_stack.push_back({root_entries, 0, "", "playlist"});
+    view_stack.push_back({root_entries, 0, "", "playlist", ""});
     if (opts.inputs.size() == 1) {
       std::error_code ec;
       if (fs::is_directory(opts.inputs[0], ec) && !ec) {
@@ -509,11 +510,11 @@ int run_app(const Options& opts) {
           size_t sel = entries.size() > 1 ? 1 : 0;
           std::string dir_title = fs::path(opts.inputs[0]).filename().string();
           if (dir_title.empty()) dir_title = "playlist";
-          view_stack.push_back({entries, sel, "", dir_title});
+          view_stack.push_back({entries, sel, "", dir_title, canonical_key(opts.inputs[0])});
         }
       }
     }
-    fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites"});
+    fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites", ""});
     for (const std::string& p : playlist) prober.request(canonical_key(p));
     tui.begin();
     guard.tui = &tui;
@@ -548,6 +549,7 @@ int run_app(const Options& opts) {
   int exit_code = 0;
   bool quit = false;
   bool repeat_single = false;
+  int prompt_mode = 0;
   bool first_tui_startup = use_tui;
   bool startup_paused_active = false;
   bool reveal_next_track = false;
@@ -705,7 +707,7 @@ int run_app(const Options& opts) {
       };
       auto refresh_favorites_views = [&]() {
         if (fav_view_stack.empty()) {
-          fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites"});
+          fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites", ""});
         } else {
           fav_view_stack[0].entries = build_favorites_root_entries();
           for (size_t i = 1; i < fav_view_stack.size(); ++i) {
@@ -752,7 +754,7 @@ int run_app(const Options& opts) {
             size_t sel = tui.selected();
             fav_view_stack.back().selected = sel;
             size_t new_sel = items.size() > 1 ? 1 : 0;
-            fav_view_stack.push_back({items, new_sel, e.path, e.label});
+            fav_view_stack.push_back({items, new_sel, e.path, e.label, ""});
             tui.set_view(fav_view_stack.back().entries);
             tui.set_selected(new_sel);
             tui.set_error("");
@@ -765,7 +767,7 @@ int run_app(const Options& opts) {
               size_t sel = tui.selected();
               view_stack.back().selected = sel;
               size_t new_sel = entries.size() > 1 ? 1 : 0;
-              view_stack.push_back({entries, new_sel, "", e.label});
+              view_stack.push_back({entries, new_sel, "", e.label, e.path});
               tui.set_view(view_stack.back().entries);
               tui.set_selected(new_sel);
               tui.set_error("");
@@ -880,23 +882,72 @@ int run_app(const Options& opts) {
             tui.input_prompt_backspace();
           } else if (k == Key::PlaySelected) {
             std::string nm = trim_ascii(tui.input_prompt_text());
+            int mode = prompt_mode;
+            prompt_mode = 0;
             tui.close_input_prompt();
-            if (!nm.empty()) {
-              std::string ferr;
-              if (!favorites.add_list(nm, ferr)) {
-                tui.set_error(ferr);
-              } else {
-                refresh_favorites_views();
-                if (favorites_tab && fav_view_stack.size() == 1) {
-                  size_t new_index = favorites.lists().size() - 1;
-                  tui.set_view(fav_view_stack[0].entries);
-                  tui.set_selected(new_index);
-                  fav_view_stack[0].selected = tui.selected();
+            if (mode == 1) {
+              if (!nm.empty()) {
+                std::string ferr;
+                if (!favorites.add_list(nm, ferr)) {
+                  tui.set_error(ferr);
+                } else {
+                  refresh_favorites_views();
+                  if (favorites_tab && fav_view_stack.size() == 1) {
+                    size_t new_index = favorites.lists().size() - 1;
+                    tui.set_view(fav_view_stack[0].entries);
+                    tui.set_selected(new_index);
+                    fav_view_stack[0].selected = tui.selected();
+                  }
+                  tui.set_notice("Created list '" + nm + "'");
                 }
-                tui.set_notice("Created list '" + nm + "'");
+              }
+            } else if (mode == 2) {
+              std::string dir = view_stack.empty() ? std::string()
+                                                    : view_stack.back().dir_path;
+              if (!nm.empty() && !dir.empty()) {
+                bool bad = (nm == "." || nm == "..");
+                for (char ch : nm) {
+                  if (ch == '/' || ch == '\\') bad = true;
+                  if ((unsigned char)ch < 0x20) bad = true;
+                }
+                if (bad) {
+                  tui.set_error("invalid folder name");
+                } else {
+                  std::error_code ec;
+                  fs::path target = fs::path(dir) / nm;
+                  bool made = fs::create_directory(target, ec);
+                  if (ec) {
+                    tui.set_error("cannot create folder: " + ec.message());
+                  } else if (!made) {
+                    tui.set_error("folder already exists: " + nm);
+                  } else {
+                    std::vector<BrowserEntry> sub;
+                    std::string lerr;
+                    if (list_directory_view(dir, sub, lerr)) {
+                      auto entries = with_parent_entry(make_tui_entries(
+                          sub, prober, duration_cache, unreadable_cache, video_cache));
+                      view_stack.back().entries = entries;
+                      std::string newkey = canonical_key(target.string());
+                      size_t sel = 0;
+                      for (size_t i = 0; i < entries.size(); ++i) {
+                        if (entries[i].path == newkey) {
+                          sel = i;
+                          break;
+                        }
+                      }
+                      view_stack.back().selected = sel;
+                      tui.set_view(entries);
+                      tui.set_selected(sel);
+                      tui.set_notice("Created folder '" + nm + "'");
+                    } else {
+                      tui.set_error(lerr);
+                    }
+                  }
+                }
               }
             }
           } else if (k == Key::Cancel) {
+            prompt_mode = 0;
             tui.close_input_prompt();
           }
           restore_modal_pause();
@@ -995,7 +1046,20 @@ int run_app(const Options& opts) {
               tui.set_error("switch to Favorites tab (Tab) to create a list");
             } else {
               ensure_modal_pause();
+              prompt_mode = 1;
+              tui.set_error("");
               tui.open_input_prompt("New favorite list");
+            }
+          } else if (k == Key::NewFolder) {
+            if (favorites_tab) {
+              tui.set_error("Ctrl+N creates folders on the Playlist tab");
+            } else if (view_stack.empty() || view_stack.back().dir_path.empty()) {
+              tui.set_error("navigate into a folder first");
+            } else {
+              ensure_modal_pause();
+              prompt_mode = 2;
+              tui.set_error("");
+              tui.open_input_prompt("New folder name");
             }
           } else if (k == Key::Next) {
             if (request_next()) {
@@ -1046,6 +1110,12 @@ int run_app(const Options& opts) {
                 switch_tab(false);
               } else if (hit.target == TuiTarget::TabFavorites) {
                 switch_tab(true);
+              } else if (hit.target == TuiTarget::Video) {
+                if (startup_paused_active) {
+                  startup_paused_active = false;
+                  tui.set_error("");
+                }
+                player->toggle_pause();
               } else if (hit.target == TuiTarget::PlaylistRow) {
                 auto& st = active_stack();
                 if (!st.empty() && hit.row < st.back().entries.size()) {
@@ -1160,6 +1230,7 @@ void print_usage(FILE* out) {
           "  tab                 switch playlist / favorites tab\n"
           "  F                   favorite selected or playing track\n"
           "  c                   create a favorite list (Favorites tab)\n"
+          "  Ctrl+N              create a folder (Playlist tab)\n"
           "  ?                   show/hide key help\n"
           "  q                   quit\n"
           "\n"

@@ -204,6 +204,8 @@ Key map_char(int c) {
     case '>':
     case '.':
       return Key::SeekForward;
+    case 14:
+      return Key::NewFolder;
     default:
       return Key::None;
   }
@@ -299,6 +301,10 @@ struct Tui::Impl {
   int vol_w = 0;
   int prog_x0 = 0;
   int prog_w = 0;
+  int video_off_x = -1;
+  int video_off_y = -1;
+  int video_cell_cols = 0;
+  int video_cell_rows = 0;
 };
 
 Tui::Tui() : impl_(std::make_unique<Impl>()) {
@@ -735,6 +741,12 @@ TuiHit Tui::hit_test(int x, int y) const {
     }
     return hit;
   }
+  if (im.video_cell_cols > 0 && im.video_cell_rows > 0 &&
+      y >= im.video_off_y && y < im.video_off_y + im.video_cell_rows &&
+      x >= im.video_off_x && x < im.video_off_x + im.video_cell_cols) {
+    hit.target = TuiTarget::Video;
+    return hit;
+  }
   if (y == im.layout_help_row) {
     hit.target = TuiTarget::Footer;
     return hit;
@@ -769,6 +781,10 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   impl_->layout_list_rows = 0;
   impl_->layout_help_row = -1;
   impl_->tab_row = -1;
+  impl_->video_off_x = -1;
+  impl_->video_off_y = -1;
+  impl_->video_cell_cols = 0;
+  impl_->video_cell_rows = 0;
 
   const bool color = impl_->color;
   std::string frame;
@@ -851,6 +867,10 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (cell_rows > eq_rows) cell_rows = eq_rows;
     int off_x = (cols - cell_cols) / 2;
     int off_y = (eq_rows - cell_rows) / 2;
+    impl_->video_off_x = off_x;
+    impl_->video_off_y = off_y;
+    impl_->video_cell_cols = cell_cols;
+    impl_->video_cell_rows = cell_rows;
     const std::string ramp = " .:-=+*#%@";
     int cw = video->chroma_width > 0 ? video->chroma_width : (video->width + 1) / 2;
     int ch = video->chroma_height > 0 ? video->chroma_height : (video->height + 1) / 2;
@@ -1291,6 +1311,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
           "r                repeat current song",
           "F                favorite selected/playing track",
           "c                create favorite list (Favorites tab)",
+          "Ctrl+N           create folder (Playlist tab)",
           "?                toggle this help",
           "q                quit",
           "Mouse            click buttons, bars, tabs and rows",
