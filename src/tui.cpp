@@ -797,7 +797,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
 
   int eq_rows = 0;
   int list_rows = 0;
-  int avail = rows - 5;
+  int avail = rows - 4;
   if (video && video->width > 0 && video->height > 0) {
     int min_playlist = std::min(8, std::max(3, rows / 5));
     min_playlist = std::min(min_playlist, std::max(1, avail - 3));
@@ -815,17 +815,17 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       eq_rows = std::max(1, avail - 1);
     }
   } else {
-    eq_rows = std::min(kMaxEqRows, std::max(1, rows - 6));
-    list_rows = rows - eq_rows - 5;
+    eq_rows = std::min(kMaxEqRows, std::max(1, rows - 5));
+    list_rows = rows - eq_rows - 4;
     if (list_rows < 1) {
       list_rows = 1;
-      eq_rows = std::max(1, rows - 6);
+      eq_rows = std::max(1, rows - 5);
     }
   }
   impl_->layout_progress_row = eq_rows;
   impl_->layout_control_row = eq_rows + 1;
   impl_->tab_row = eq_rows + 2;
-  impl_->layout_list_start = eq_rows + 4;
+  impl_->layout_list_start = eq_rows + 3;
   impl_->layout_list_rows = list_rows;
   impl_->layout_help_row = rows - 1;
 
@@ -1168,9 +1168,6 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (color) frame += "\x1b[0m";
     end_line();
   }
-
-  begin_line();
-  end_line();
 
   size_t count = impl_->entries.size();
   if (count > 0) {
