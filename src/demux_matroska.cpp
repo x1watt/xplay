@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <opus.h>
@@ -24,6 +25,9 @@ const uint64_t ID_CLUSTER = 0x1F43B675;
 const uint64_t ID_CUES = 0x1C53BB6B;
 const uint64_t ID_TAGS = 0x1254C367;
 const uint64_t ID_SEEKHEAD = 0x114D9B74;
+const uint64_t ID_SEEK_ENTRY = 0x4DBB;
+const uint64_t ID_SEEK_ID = 0x53AB;
+const uint64_t ID_SEEK_POSITION = 0x53AC;
 const uint64_t ID_CHAPTERS = 0x1043A770;
 const uint64_t ID_ATTACHMENTS = 0x1941A469;
 
@@ -235,6 +239,8 @@ class MatroskaDecoder : public Decoder {
  private:
   void cleanup();
   bool parse_info(const EbmlElement& el);
+  void parse_seekhead(const EbmlElement& el);
+  bool build_cluster_index();
   bool parse_tracks(const EbmlElement& el);
   bool parse_tags(const EbmlElement& el);
   bool parse_tag(const EbmlElement& el);
@@ -263,6 +269,8 @@ class MatroskaDecoder : public Decoder {
   std::string info_title_;
   std::vector<MtTrack> tracks_;
   std::vector<ClusterEntry> clusters_;
+  std::unordered_map<uint64_t, int64_t> seek_positions_;
+  int64_t first_cluster_offset_ = -1;
   uint64_t selected_track_ = 0;
   int audio_codec_found_ = 0;
   std::string unsupported_audio_codec_;
@@ -443,6 +451,110 @@ bool MatroskaDecoder::parse_tags(const EbmlElement& el) {
   return true;
 }
 
+void MatroskaDecoder::parse_seekhead(const EbmlElement& el) {
+  if (el.unknown) return;
+  int64_t end = el.data_pos + (int64_t)el.size;
+  int64_t pos = el.data_pos;
+  while (pos < end) {
+    if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
+    EbmlElement c;
+    if (!read_element(fp_, c)) break;
+    if (c.id == ID_SEEK_ENTRY && !c.unknown) {
+      uint64_t sid = 0;
+      int64_t spos = -1;
+      int64_t cend = c.data_pos + (int64_t)c.size;
+      int64_t cpos = c.data_pos;
+      while (cpos < cend) {
+        if (x_fseek(fp_, cpos, SEEK_SET) != 0) break;
+        EbmlElement d;
+        if (!read_element(fp_, d)) break;
+        if (d.id == ID_SEEK_ID && !d.unknown && d.size >= 1 && d.size <= 4) {
+          std::vector<uint8_t> buf;
+          if (read_bytes(fp_, (size_t)d.size, buf)) {
+            for (uint8_t b : buf) sid = (sid << 8) | b;
+          }
+        } else if (d.id == ID_SEEK_POSITION && !d.unknown) {
+          spos = (int64_t)read_uint(fp_, d.size);
+        }
+        if (d.unknown) break;
+        cpos = d.data_pos + (int64_t)d.size;
+      }
+      if (spos >= 0) seek_positions_[sid] = segment_start_ + spos;
+    }
+    if (c.unknown) break;
+    pos = c.data_pos + (int64_t)c.size;
+  }
+}
+
+bool MatroskaDecoder::build_cluster_index() {
+  clusters_.clear();
+  int64_t pos = first_cluster_offset_ >= 0 ? first_cluster_offset_ : segment_start_;
+  while (pos < segment_end_) {
+    if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
+    int64_t el_start = 0;
+    EbmlElement el;
+    if (!read_element(fp_, el, &el_start)) break;
+    if (el.id == ID_CLUSTER) {
+      int64_t cluster_tc = 0;
+      int64_t next_pos = 0;
+      bool have_next = false;
+      if (el.unknown) {
+        int64_t cpos = el.data_pos;
+        while (cpos < segment_end_) {
+          if (x_fseek(fp_, cpos, SEEK_SET) != 0) break;
+          int64_t child_start = 0;
+          EbmlElement c;
+          if (!read_element(fp_, c, &child_start)) {
+            cpos = segment_end_;
+            break;
+          }
+          if (is_top_level(c.id)) {
+            next_pos = child_start;
+            have_next = true;
+            break;
+          }
+          if (c.id == ID_CLUSTER_TIMESTAMP && !c.unknown) {
+            cluster_tc = (int64_t)read_uint(fp_, c.size);
+            cpos = c.data_pos + (int64_t)c.size;
+          } else {
+            if (c.unknown) {
+              cpos = segment_end_;
+              break;
+            }
+            cpos = c.data_pos + (int64_t)c.size;
+          }
+        }
+        clusters_.push_back({el_start, cluster_tc});
+        if (!have_next) break;
+        pos = next_pos;
+        continue;
+      } else {
+        int64_t cend = std::min<int64_t>(segment_end_, el.data_pos + (int64_t)el.size);
+        int64_t cpos = el.data_pos;
+        while (cpos < cend) {
+          if (x_fseek(fp_, cpos, SEEK_SET) != 0) break;
+          EbmlElement c;
+          if (!read_element(fp_, c)) break;
+          if (c.id == ID_CLUSTER_TIMESTAMP && !c.unknown) {
+            cluster_tc = (int64_t)read_uint(fp_, c.size);
+            break;
+          }
+          if (c.unknown) break;
+          cpos = c.data_pos + (int64_t)c.size;
+        }
+        clusters_.push_back({el_start, cluster_tc});
+        pos = cend;
+        continue;
+      }
+    }
+    if (el.unknown) break;
+    int64_t next = el.data_pos + (int64_t)el.size;
+    if (next <= pos) break;
+    pos = next;
+  }
+  return !clusters_.empty();
+}
+
 bool MatroskaDecoder::init(const std::string& path, std::string& error) {
   fp_ = fopen(path.c_str(), "rb");
   if (!fp_) {
@@ -497,78 +609,76 @@ bool MatroskaDecoder::init(const std::string& path, std::string& error) {
     return false;
   }
 
-  int64_t pos = segment_start_;
-  while (pos < segment_end_) {
-    if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
+  int64_t scan = segment_start_;
+  for (int guard = 0; guard < 32 && scan < segment_end_; ++guard) {
+    if (x_fseek(fp_, scan, SEEK_SET) != 0) break;
     int64_t el_start = 0;
     EbmlElement el;
     if (!read_element(fp_, el, &el_start)) break;
-    if (el.id == ID_INFO) {
-      parse_info(el);
-    } else if (el.id == ID_TRACKS) {
-      parse_tracks(el);
-    } else if (el.id == ID_TAGS) {
-      parse_tags(el);
-    } else if (el.id == ID_CLUSTER) {
-      int64_t cluster_tc = 0;
-      int64_t next_pos = 0;
-      bool have_next = false;
-      if (el.unknown) {
-        int64_t cpos = el.data_pos;
-        while (cpos < segment_end_) {
-          if (x_fseek(fp_, cpos, SEEK_SET) != 0) break;
-          int64_t child_start = 0;
-          EbmlElement c;
-          if (!read_element(fp_, c, &child_start)) {
-            cpos = segment_end_;
-            break;
-          }
-          if (is_top_level(c.id)) {
-            next_pos = child_start;
-            have_next = true;
-            break;
-          }
-          if (c.id == ID_CLUSTER_TIMESTAMP && !c.unknown) {
-            cluster_tc = (int64_t)read_uint(fp_, c.size);
-            cpos = c.data_pos + (int64_t)c.size;
-          } else {
-            if (c.unknown) {
-              cpos = segment_end_;
-              break;
-            }
-            cpos = c.data_pos + (int64_t)c.size;
-          }
-        }
-        clusters_.push_back({el_start, cluster_tc});
-        if (!have_next) break;
-        pos = next_pos;
-        continue;
-      } else {
-        int64_t cend = std::min<int64_t>(segment_end_, el.data_pos + (int64_t)el.size);
-        int64_t cpos = el.data_pos;
-        while (cpos < cend) {
-          if (x_fseek(fp_, cpos, SEEK_SET) != 0) break;
-          EbmlElement c;
-          if (!read_element(fp_, c)) break;
-          if (c.id == ID_CLUSTER_TIMESTAMP && !c.unknown) {
-            cluster_tc = (int64_t)read_uint(fp_, c.size);
-            break;
-          }
-          if (c.unknown) break;
-          cpos = c.data_pos + (int64_t)c.size;
-        }
-        clusters_.push_back({el_start, cluster_tc});
-        pos = cend;
-        continue;
-      }
-    } else if (el.id == ID_EBML) {
-      pos = el.data_pos + (int64_t)el.size;
-      continue;
+    if (el.id == ID_SEEKHEAD) {
+      parse_seekhead(el);
+      break;
+    }
+    if (el.id == ID_CLUSTER) {
+      first_cluster_offset_ = el_start;
+      break;
     }
     if (el.unknown) break;
-    int64_t next = el.data_pos + (int64_t)el.size;
-    if (next <= pos) break;
-    pos = next;
+    scan = el.data_pos + (int64_t)el.size;
+  }
+  auto parse_at = [&](uint64_t id, bool info, bool tracks, bool tags) {
+    auto it = seek_positions_.find(id);
+    if (it == seek_positions_.end()) return;
+    if (x_fseek(fp_, it->second, SEEK_SET) != 0) return;
+    EbmlElement e;
+    if (!read_element(fp_, e) || e.id != id) return;
+    if (info) parse_info(e);
+    if (tracks) parse_tracks(e);
+    if (tags) parse_tags(e);
+  };
+  parse_at(ID_INFO, true, false, false);
+  parse_at(ID_TRACKS, false, true, false);
+  parse_at(ID_TAGS, false, false, true);
+  if (tracks_.empty()) {
+    int64_t pos = segment_start_;
+    while (pos < segment_end_) {
+      if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
+      int64_t el_start = 0;
+      EbmlElement el;
+      if (!read_element(fp_, el, &el_start)) break;
+      if (el.id == ID_INFO) parse_info(el);
+      else if (el.id == ID_TRACKS) parse_tracks(el);
+      else if (el.id == ID_TAGS) parse_tags(el);
+      else if (el.id == ID_CLUSTER) {
+        if (first_cluster_offset_ < 0) first_cluster_offset_ = el_start;
+        break;
+      }
+      if (el.unknown) break;
+      int64_t next = el.data_pos + (int64_t)el.size;
+      if (next <= pos) break;
+      pos = next;
+    }
+  }
+  if (first_cluster_offset_ < 0) {
+    int64_t pos = segment_start_;
+    while (pos < segment_end_) {
+      if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
+      int64_t el_start = 0;
+      EbmlElement el;
+      if (!read_element(fp_, el, &el_start)) break;
+      if (el.id == ID_CLUSTER) {
+        first_cluster_offset_ = el_start;
+        break;
+      }
+      if (el.unknown) break;
+      int64_t next = el.data_pos + (int64_t)el.size;
+      if (next <= pos) break;
+      pos = next;
+    }
+  }
+  if (first_cluster_offset_ < 0) {
+    error = "no Matroska clusters found";
+    return false;
   }
 
   for (const MtTrack& t : tracks_) {
@@ -599,11 +709,7 @@ bool MatroskaDecoder::init(const std::string& path, std::string& error) {
     meta_.duration = info_duration_units_ * (double)timestamp_scale_ns_ / 1e9;
   }
 
-  if (clusters_.empty()) {
-    error = "no audio clusters found";
-    return false;
-  }
-  if (x_fseek(fp_, clusters_[0].offset, SEEK_SET) != 0) {
+  if (x_fseek(fp_, first_cluster_offset_, SEEK_SET) != 0) {
     error = "seek failed";
     return false;
   }
@@ -734,7 +840,8 @@ bool MatroskaDecoder::init_codec(std::string& error) {
 bool MatroskaDecoder::seek(double seconds) {
   if (seconds < 0) seconds = 0;
   if (meta_.duration > 0 && seconds > meta_.duration) seconds = meta_.duration;
-  if (clusters_.empty() || !fp_) return false;
+  if (!fp_) return false;
+  if (clusters_.empty() && !build_cluster_index()) return false;
   int64_t target_ns = (int64_t)(seconds * 1e9);
   size_t start_idx = 0;
   for (size_t i = 0; i < clusters_.size(); ++i) {

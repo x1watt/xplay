@@ -12,6 +12,7 @@ enum class VideoCodec {
   VP8,
   VP9,
   H264,
+  AV1,
 };
 
 class VideoDecoder {

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "mp4_parse.h"
@@ -21,6 +22,9 @@ const uint64_t ID_CLUSTER = 0x1F43B675;
 const uint64_t ID_CUES = 0x1C53BB6B;
 const uint64_t ID_TAGS = 0x1254C367;
 const uint64_t ID_SEEKHEAD = 0x114D9B74;
+const uint64_t ID_SEEK_ENTRY = 0x4DBB;
+const uint64_t ID_SEEK_ID = 0x53AB;
+const uint64_t ID_SEEK_POSITION = 0x53AC;
 const uint64_t ID_CHAPTERS = 0x1043A770;
 const uint64_t ID_ATTACHMENTS = 0x1941A469;
 
@@ -244,17 +248,200 @@ class MatroskaVideoDemuxer : public VideoDemuxer {
       return false;
     }
 
-    int64_t pos = segment_start_;
+    int64_t scan = segment_start_;
+    for (int guard = 0; guard < 32 && scan < segment_end_; ++guard) {
+      if (x_fseek(fp_, scan, SEEK_SET) != 0) break;
+      int64_t el_start = 0;
+      EbmlElement el;
+      if (!read_element(fp_, el, &el_start)) break;
+      if (el.id == ID_SEEKHEAD) {
+        parse_seekhead(el);
+        break;
+      }
+      if (el.id == ID_CLUSTER) {
+        first_cluster_offset_ = el_start;
+        break;
+      }
+      if (el.unknown) break;
+      scan = el.data_pos + (int64_t)el.size;
+    }
+    auto parse_at = [&](uint64_t id, bool info, bool tracks) {
+      auto it = seek_positions_.find(id);
+      if (it == seek_positions_.end()) return;
+      if (x_fseek(fp_, it->second, SEEK_SET) != 0) return;
+      EbmlElement e;
+      if (!read_element(fp_, e) || e.id != id) return;
+      if (info) parse_info(e);
+      if (tracks) parse_tracks(e);
+    };
+    parse_at(ID_INFO, true, false);
+    parse_at(ID_TRACKS, false, true);
+    if (tracks_.empty()) {
+      int64_t pos = segment_start_;
+      while (pos < segment_end_) {
+        if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
+        int64_t el_start = 0;
+        EbmlElement el;
+        if (!read_element(fp_, el, &el_start)) break;
+        if (el.id == ID_INFO) parse_info(el);
+        else if (el.id == ID_TRACKS) parse_tracks(el);
+        else if (el.id == ID_CLUSTER) {
+          if (first_cluster_offset_ < 0) first_cluster_offset_ = el_start;
+          break;
+        }
+        if (el.unknown) break;
+        int64_t next = el.data_pos + (int64_t)el.size;
+        if (next <= pos) break;
+        pos = next;
+      }
+    }
+    if (first_cluster_offset_ < 0) {
+      int64_t pos = segment_start_;
+      while (pos < segment_end_) {
+        if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
+        int64_t el_start = 0;
+        EbmlElement el;
+        if (!read_element(fp_, el, &el_start)) break;
+        if (el.id == ID_CLUSTER) {
+          first_cluster_offset_ = el_start;
+          break;
+        }
+        if (el.unknown) break;
+        int64_t next = el.data_pos + (int64_t)el.size;
+        if (next <= pos) break;
+        pos = next;
+      }
+    }
+    if (first_cluster_offset_ < 0) {
+      error = "no video clusters found";
+      return false;
+    }
+
+    for (const VTrack& t : tracks_) {
+      if (t.type != 1) continue;
+      if (t.codec == "V_VP8") {
+        codec_ = VideoCodec::VP8;
+      } else if (t.codec == "V_VP9") {
+        codec_ = VideoCodec::VP9;
+      } else if (t.codec == "V_MPEG4/ISO/AVC") {
+        codec_ = VideoCodec::H264;
+      } else if (t.codec == "V_AV1") {
+        codec_ = VideoCodec::AV1;
+      } else {
+        continue;
+      }
+      track_number_ = t.number;
+      codec_private_ = t.codec_private;
+      width_ = t.width > 0 ? t.width : 0;
+      height_ = t.height > 0 ? t.height : 0;
+      found_video_ = true;
+      break;
+    }
+    if (!found_video_) {
+      error = "no supported video track";
+      return false;
+    }
+    if (width_ <= 0 || height_ <= 0) {
+      width_ = 320;
+      height_ = 180;
+    }
+    if (duration_units_ > 0.0) {
+      duration_ = duration_units_ * (double)timestamp_scale_ns_ / 1e9;
+    }
+    if (x_fseek(fp_, first_cluster_offset_, SEEK_SET) != 0) {
+      error = "cannot seek video";
+      return false;
+    }
+    return true;
+  }
+
+  VideoCodec codec() const override { return codec_; }
+  int width() const override { return width_; }
+  int height() const override { return height_; }
+  const std::vector<uint8_t>& codec_private() const override { return codec_private_; }
+  double duration() const override { return duration_; }
+
+  bool seek(double seconds) override {
+    if (seconds < 0.0) seconds = 0.0;
+    queue_.clear();
+    in_cluster_ = false;
+    cluster_unknown_ = false;
+    file_eof_ = false;
+    if (clusters_.empty() && !build_cluster_index()) return false;
+    int64_t target_ns = (int64_t)(seconds * 1e9);
+    size_t start_idx = 0;
+    for (size_t i = 0; i < clusters_.size(); ++i) {
+      int64_t c_ns = (int64_t)((double)clusters_[i].timecode * (double)timestamp_scale_ns_);
+      if (c_ns <= target_ns) start_idx = i;
+      else break;
+    }
+    if (x_fseek(fp_, clusters_[start_idx].offset, SEEK_SET) != 0) return false;
+    seek_min_pts_ = -1.0;
+    return true;
+  }
+
+  bool next_packet(VideoPacket& out) override {
+    for (;;) {
+      while (!queue_.empty()) {
+        VideoPacket p = std::move(queue_.front());
+        queue_.pop_front();
+        if (seek_min_pts_ >= 0.0) {
+          if (p.pts < seek_min_pts_) continue;
+          seek_min_pts_ = -1.0;
+        }
+        out = std::move(p);
+        return true;
+      }
+      if (file_eof_) return false;
+      if (!pump_one_packet()) return false;
+    }
+  }
+
+ private:
+  void parse_seekhead(const EbmlElement& el) {
+    if (el.unknown) return;
+    int64_t end = el.data_pos + (int64_t)el.size;
+    int64_t pos = el.data_pos;
+    while (pos < end) {
+      if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
+      EbmlElement c;
+      if (!read_element(fp_, c)) break;
+      if (c.id == ID_SEEK_ENTRY && !c.unknown) {
+        uint64_t sid = 0;
+        int64_t spos = -1;
+        int64_t cend = c.data_pos + (int64_t)c.size;
+        int64_t cpos = c.data_pos;
+        while (cpos < cend) {
+          if (x_fseek(fp_, cpos, SEEK_SET) != 0) break;
+          EbmlElement d;
+          if (!read_element(fp_, d)) break;
+          if (d.id == ID_SEEK_ID && !d.unknown && d.size >= 1 && d.size <= 4) {
+            std::vector<uint8_t> buf;
+            if (read_bytes(fp_, (size_t)d.size, buf)) {
+              for (uint8_t b : buf) sid = (sid << 8) | b;
+            }
+          } else if (d.id == ID_SEEK_POSITION && !d.unknown) {
+            spos = (int64_t)read_uint(fp_, d.size);
+          }
+          if (d.unknown) break;
+          cpos = d.data_pos + (int64_t)d.size;
+        }
+        if (spos >= 0) seek_positions_[sid] = segment_start_ + spos;
+      }
+      if (c.unknown) break;
+      pos = c.data_pos + (int64_t)c.size;
+    }
+  }
+
+  bool build_cluster_index() {
+    clusters_.clear();
+    int64_t pos = first_cluster_offset_ >= 0 ? first_cluster_offset_ : segment_start_;
     while (pos < segment_end_) {
       if (x_fseek(fp_, pos, SEEK_SET) != 0) break;
       int64_t el_start = 0;
       EbmlElement el;
       if (!read_element(fp_, el, &el_start)) break;
-      if (el.id == ID_INFO) {
-        parse_info(el);
-      } else if (el.id == ID_TRACKS) {
-        parse_tracks(el);
-      } else if (el.id == ID_CLUSTER) {
+      if (el.id == ID_CLUSTER) {
         int64_t cluster_tc = 0;
         int64_t next_pos = 0;
         bool have_next = false;
@@ -312,86 +499,9 @@ class MatroskaVideoDemuxer : public VideoDemuxer {
       if (next <= pos) break;
       pos = next;
     }
-
-    for (const VTrack& t : tracks_) {
-      if (t.type != 1) continue;
-      if (t.codec == "V_VP8") {
-        codec_ = VideoCodec::VP8;
-      } else if (t.codec == "V_VP9") {
-        codec_ = VideoCodec::VP9;
-      } else if (t.codec == "V_MPEG4/ISO/AVC") {
-        codec_ = VideoCodec::H264;
-      } else {
-        continue;
-      }
-      track_number_ = t.number;
-      codec_private_ = t.codec_private;
-      width_ = t.width > 0 ? t.width : 0;
-      height_ = t.height > 0 ? t.height : 0;
-      found_video_ = true;
-      break;
-    }
-    if (!found_video_) {
-      error = "no supported video track";
-      return false;
-    }
-    if (width_ <= 0 || height_ <= 0) {
-      width_ = 320;
-      height_ = 180;
-    }
-    if (duration_units_ > 0.0) {
-      duration_ = duration_units_ * (double)timestamp_scale_ns_ / 1e9;
-    }
-    if (x_fseek(fp_, clusters_.empty() ? segment_start_ : clusters_[0].offset, SEEK_SET) != 0) {
-      error = "cannot seek video";
-      return false;
-    }
-    return true;
+    return !clusters_.empty();
   }
 
-  VideoCodec codec() const override { return codec_; }
-  int width() const override { return width_; }
-  int height() const override { return height_; }
-  const std::vector<uint8_t>& codec_private() const override { return codec_private_; }
-  double duration() const override { return duration_; }
-
-  bool seek(double seconds) override {
-    if (seconds < 0.0) seconds = 0.0;
-    queue_.clear();
-    in_cluster_ = false;
-    cluster_unknown_ = false;
-    file_eof_ = false;
-    if (clusters_.empty()) return false;
-    int64_t target_ns = (int64_t)(seconds * 1e9);
-    size_t start_idx = 0;
-    for (size_t i = 0; i < clusters_.size(); ++i) {
-      int64_t c_ns = (int64_t)((double)clusters_[i].timecode * (double)timestamp_scale_ns_);
-      if (c_ns <= target_ns) start_idx = i;
-      else break;
-    }
-    if (x_fseek(fp_, clusters_[start_idx].offset, SEEK_SET) != 0) return false;
-    seek_min_pts_ = -1.0;
-    return true;
-  }
-
-  bool next_packet(VideoPacket& out) override {
-    for (;;) {
-      while (!queue_.empty()) {
-        VideoPacket p = std::move(queue_.front());
-        queue_.pop_front();
-        if (seek_min_pts_ >= 0.0) {
-          if (p.pts < seek_min_pts_) continue;
-          seek_min_pts_ = -1.0;
-        }
-        out = std::move(p);
-        return true;
-      }
-      if (file_eof_) return false;
-      if (!pump_one_packet()) return false;
-    }
-  }
-
- private:
   void parse_info(const EbmlElement& el) {
     if (el.unknown) return;
     int64_t end = el.data_pos + (int64_t)el.size;
@@ -685,6 +795,8 @@ class MatroskaVideoDemuxer : public VideoDemuxer {
   double duration_ = 0.0;
   std::vector<VTrack> tracks_;
   std::vector<ClusterEntry> clusters_;
+  std::unordered_map<uint64_t, int64_t> seek_positions_;
+  int64_t first_cluster_offset_ = -1;
   bool found_video_ = false;
   VideoCodec codec_ = VideoCodec::VP8;
   uint64_t track_number_ = 0;
