@@ -155,6 +155,7 @@ struct ViewState {
   std::vector<TuiEntry> entries;
   size_t selected = 0;
   std::string list_name;
+  std::string title;
 };
 
 bool is_within_folder(const std::string& track_key, const std::string& folder_key) {
@@ -394,7 +395,7 @@ int run_app(const Options& opts) {
       fprintf(stderr, "xplay: %s\n", rerr.c_str());
       return 1;
     }
-    view_stack.push_back({root_entries, 0, ""});
+    view_stack.push_back({root_entries, 0, "", "playlist"});
     if (opts.inputs.size() == 1) {
       std::error_code ec;
       if (fs::is_directory(opts.inputs[0], ec) && !ec) {
@@ -404,11 +405,13 @@ int run_app(const Options& opts) {
           std::vector<TuiEntry> entries = with_parent_entry(
               make_tui_entries(sub, prober, duration_cache, unreadable_cache, video_cache));
           size_t sel = entries.size() > 1 ? 1 : 0;
-          view_stack.push_back({entries, sel, ""});
+          std::string dir_title = fs::path(opts.inputs[0]).filename().string();
+          if (dir_title.empty()) dir_title = "playlist";
+          view_stack.push_back({entries, sel, "", dir_title});
         }
       }
     }
-    fav_view_stack.push_back({build_favorites_root_entries(), 0, ""});
+    fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites"});
     for (const std::string& p : playlist) prober.request(canonical_key(p));
     tui.begin();
     guard.tui = &tui;
@@ -426,6 +429,10 @@ int run_app(const Options& opts) {
         }
       }
     }
+    std::string pl_title = view_stack.empty() || view_stack.back().title.empty()
+                               ? std::string("playlist")
+                               : view_stack.back().title;
+    tui.set_tab_titles(pl_title, "favorites");
     TuiStatus st;
     st.count = playlist.size();
     st.has_track = false;
@@ -584,7 +591,7 @@ int run_app(const Options& opts) {
       };
       auto refresh_favorites_views = [&]() {
         if (fav_view_stack.empty()) {
-          fav_view_stack.push_back({build_favorites_root_entries(), 0, ""});
+          fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites"});
         } else {
           fav_view_stack[0].entries = build_favorites_root_entries();
           for (size_t i = 1; i < fav_view_stack.size(); ++i) {
@@ -631,7 +638,7 @@ int run_app(const Options& opts) {
             size_t sel = tui.selected();
             fav_view_stack.back().selected = sel;
             size_t new_sel = items.size() > 1 ? 1 : 0;
-            fav_view_stack.push_back({items, new_sel, e.path});
+            fav_view_stack.push_back({items, new_sel, e.path, e.label});
             tui.set_view(fav_view_stack.back().entries);
             tui.set_selected(new_sel);
             tui.set_error("");
@@ -644,7 +651,7 @@ int run_app(const Options& opts) {
               size_t sel = tui.selected();
               view_stack.back().selected = sel;
               size_t new_sel = entries.size() > 1 ? 1 : 0;
-              view_stack.push_back({entries, new_sel, ""});
+              view_stack.push_back({entries, new_sel, "", e.label});
               tui.set_view(view_stack.back().entries);
               tui.set_selected(new_sel);
               tui.set_error("");
@@ -890,6 +897,11 @@ int run_app(const Options& opts) {
               change_track = true;
               break;
             }
+          } else if (k == Key::ScrollUp || k == Key::ScrollDown) {
+            int delta = (k == Key::ScrollUp) ? -3 : 3;
+            tui.select_relative(delta);
+            auto& st = active_stack();
+            if (!st.empty()) st.back().selected = tui.selected();
           } else if (k == Key::MouseClick) {
             TuiClick click;
             if (tui.take_click(click)) {
@@ -954,6 +966,14 @@ int run_app(const Options& opts) {
         st.volume = player->volume();
         st.paused = player->paused();
         st.repeat = repeat_single;
+        std::string pl_title = view_stack.empty() || view_stack.back().title.empty()
+                                   ? std::string("playlist")
+                                   : view_stack.back().title;
+        std::string fav_title =
+            fav_view_stack.empty() || fav_view_stack.back().list_name.empty()
+                ? std::string("favorites")
+                : fav_view_stack.back().list_name;
+        tui.set_tab_titles(pl_title, fav_title);
         size_t got = player->copy_recent_samples(viz.data(), viz.size());
         VideoFramePtr vframe = video_track ? video_track->current_frame() : nullptr;
         tui.draw(st, viz.data(), got, player->output_sample_rate(),
@@ -1024,7 +1044,8 @@ void print_usage(FILE* out) {
           "  q                   quit\n"
           "\n"
           "Mouse clicks work on the control buttons, volume and progress bars,\n"
-          "playlist rows (double-click to open/play), and the footer help hint.\n");
+          "tabs, playlist rows (double-click to open/play), footer help hint;\n"
+          "the mouse wheel scrolls the playlist up and down.\n");
 }
 
 bool parse_args(int argc, char** argv, Options& opts, std::string& error) {

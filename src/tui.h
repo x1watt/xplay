@@ -35,7 +35,9 @@ enum class Key {
   Digit7,
   Digit8,
   Digit9,
-  TextInput
+  TextInput,
+  ScrollUp,
+  ScrollDown
 };
 
 struct TuiStatus {
@@ -111,6 +113,8 @@ class Tui {
 
   void set_active_tab(int tab);
   int active_tab() const;
+  void set_tab_titles(const std::string& playlist_title,
+                      const std::string& favorites_title);
 
   void toggle_help();
   bool help_visible() const;

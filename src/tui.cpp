@@ -261,6 +261,8 @@ struct Tui::Impl {
   bool help_visible = false;
   std::string notice;
   int active_tab = 0;
+  std::string tab_playlist_title = "playlist";
+  std::string tab_favorites_title = "favorites";
   bool picker_open = false;
   std::string picker_track_label;
   std::vector<std::string> picker_lists;
@@ -405,6 +407,12 @@ Key Tui::poll_key(int timeout_ms) {
         }
         if (rec.EventType == MOUSE_EVENT) {
           MOUSE_EVENT_RECORD m = rec.Event.MouseEvent;
+          if ((m.dwEventFlags & MOUSE_WHEEL) != 0) {
+            short delta = (short)HIWORD(m.dwButtonState);
+            if (delta > 0) return Key::ScrollUp;
+            if (delta < 0) return Key::ScrollDown;
+            continue;
+          }
           if ((m.dwEventFlags & MOUSE_MOVED) == 0 &&
               (m.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED) != 0) {
             impl_->pending_click.x = m.dwMousePosition.X;
@@ -445,7 +453,10 @@ Key Tui::poll_key(int timeout_ms) {
           b.erase(0, end + 1);
           int btn = 0, mx = 0, my = 0;
           if (sscanf(params.c_str(), "%d;%d;%d", &btn, &mx, &my) == 3) {
-            if (term == 'M' && (btn & 3) == 0 && (btn & (32 | 64 | 128)) == 0) {
+            if (term == 'M' && (btn & 64) != 0) {
+              return (btn & 1) ? Key::ScrollDown : Key::ScrollUp;
+            }
+            if (term == 'M' && (btn & 3) == 0 && (btn & (32 | 128)) == 0) {
               impl_->pending_click.x = mx - 1;
               impl_->pending_click.y = my - 1;
               impl_->click_valid = true;
@@ -584,6 +595,16 @@ void Tui::set_active_tab(int tab) {
 }
 
 int Tui::active_tab() const { return impl_->active_tab; }
+
+void Tui::set_tab_titles(const std::string& playlist_title,
+                         const std::string& favorites_title) {
+  impl_->tab_playlist_title = sanitize_label(playlist_title);
+  impl_->tab_favorites_title = sanitize_label(favorites_title);
+  if (impl_->tab_playlist_title.size() > 20) impl_->tab_playlist_title.resize(20);
+  if (impl_->tab_favorites_title.size() > 20) impl_->tab_favorites_title.resize(20);
+  if (impl_->tab_playlist_title.empty()) impl_->tab_playlist_title = "playlist";
+  if (impl_->tab_favorites_title.empty()) impl_->tab_favorites_title = "favorites";
+}
 
 void Tui::set_color_enabled(bool enabled) {
   impl_->color = enabled;
@@ -1134,8 +1155,15 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   end_line();
 
   {
-    const std::string tab0 = " playlist ";
-    const std::string tab1 = " favorites ";
+    std::string tab0 = " playlist ";
+    if (!impl_->tab_playlist_title.empty() && impl_->tab_playlist_title != "playlist") {
+      tab0 = " playlist: " + impl_->tab_playlist_title + " ";
+    }
+    std::string tab1 = " favorites ";
+    if (!impl_->tab_favorites_title.empty() &&
+        impl_->tab_favorites_title != "favorites") {
+      tab1 = " favorites: " + impl_->tab_favorites_title + " ";
+    }
     impl_->tab_playlist_x0 = 0;
     impl_->tab_playlist_w = (int)tab0.size();
     impl_->tab_favorites_x0 = (int)tab0.size() + 1;
@@ -1275,7 +1303,8 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
           "?                toggle this help",
           "q                quit",
           "Mouse            click buttons, bars, tabs and rows",
-          "                 double-click a row to open/play"};
+          "                 double-click a row to open/play",
+          "Mouse wheel      scroll the playlist up/down"};
     }
     int max_inner = cols - 6;
     if (max_inner < 10) max_inner = 10;
