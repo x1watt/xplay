@@ -19,7 +19,7 @@ bool is_audio_extension(const std::string& path) {
   std::string ext = lower_ascii(path.substr(dot + 1));
   return ext == "mp3" || ext == "flac" || ext == "wav" || ext == "ogg" ||
          ext == "oga" || ext == "opus" || ext == "webm" || ext == "mka" ||
-         ext == "mkv";
+         ext == "mkv" || ext == "mp4" || ext == "m4a" || ext == "mov";
 }
 
 namespace {

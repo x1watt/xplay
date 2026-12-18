@@ -14,6 +14,8 @@
 #include "playlist.h"
 #include "probe.h"
 #include "state.h"
+#include "video_decode.h"
+#include "video_demux.h"
 
 #ifndef FIXTURE_DIR
 #define FIXTURE_DIR "."
@@ -387,22 +389,112 @@ bool test_async_prober() {
   return true;
 }
 
-bool test_aac_error() {
-  const char* files[] = {"test_aac.m4a", "test_aac.mp4"};
+bool test_mp4_aac() {
+  const char* files[] = {"test_aac.m4a", "test_aac.mp4", "test_h264.mp4"};
   for (const char* f : files) {
     std::string err;
     auto dec = open_decoder(fixture(f), err);
-    if (dec) {
-      fprintf(stderr, "FAIL %s: expected AAC rejection\n", f);
+    if (!dec) {
+      fprintf(stderr, "FAIL %s: open failed: %s\n", f, err.c_str());
       return false;
     }
-    if (err.find("AAC") == std::string::npos) {
-      fprintf(stderr, "FAIL %s: unexpected error: %s\n", f, err.c_str());
+    if (std::strcmp(dec->format_name(), "MP4 AAC") != 0) {
+      fprintf(stderr, "FAIL %s: format %s\n", f, dec->format_name());
       return false;
     }
-    printf("ok %-18s rejected: %s\n", f, err.c_str());
+    std::vector<float> full;
+    long frames = 0;
+    if (!decode_all(*dec, full, frames) || frames < 1000 || rms(full) < 0.01) {
+      fprintf(stderr, "FAIL %s: AAC decode failed (frames=%ld)\n", f, frames);
+      return false;
+    }
+    std::string err2;
+    auto dec2 = open_decoder(fixture(f), err2);
+    if (!dec2 || !dec2->seek(0.4)) {
+      fprintf(stderr, "FAIL %s: AAC seek failed\n", f);
+      return false;
+    }
+    std::vector<float> seeked;
+    long seek_frames = 0;
+    if (!decode_all(*dec2, seeked, seek_frames) || seek_frames < 1000) {
+      fprintf(stderr, "FAIL %s: AAC seek decode failed\n", f);
+      return false;
+    }
+    printf("ok %-18s MP4 AAC frames=%ld\n", f, frames);
   }
   return true;
+}
+
+bool test_video_file(const char* file, VideoCodec expected, int w, int h) {
+  std::string err;
+  auto demux = open_video_demuxer(fixture(file), err);
+  if (!demux) {
+    fprintf(stderr, "FAIL %s: video demux: %s\n", file, err.c_str());
+    return false;
+  }
+  if (demux->codec() != expected || demux->width() != w || demux->height() != h) {
+    fprintf(stderr, "FAIL %s: codec/dims mismatch\n", file);
+    return false;
+  }
+  auto dec = make_video_decoder();
+  if (!dec || !dec->init(demux->codec(), demux->width(), demux->height(),
+                         demux->codec_private(), err)) {
+    fprintf(stderr, "FAIL %s: video decoder init: %s\n", file, err.c_str());
+    return false;
+  }
+  VideoPacket pkt;
+  std::vector<VideoFramePtr> out;
+  int frames = 0;
+  bool varied = false;
+  while (demux->next_packet(pkt)) {
+    out.clear();
+    if (!dec->decode(pkt.data.data(), pkt.data.size(), pkt.pts, out)) {
+      fprintf(stderr, "FAIL %s: video decode error\n", file);
+      return false;
+    }
+    for (const VideoFramePtr& f : out) {
+      if (!f || f->width != w || f->height != h || f->y.empty()) continue;
+      ++frames;
+      uint8_t mn = 255, mx = 0;
+      for (size_t i = 0; i < f->y.size(); i += 97) {
+        if (f->y[i] < mn) mn = f->y[i];
+        if (f->y[i] > mx) mx = f->y[i];
+      }
+      if (mx > mn + 10) varied = true;
+    }
+  }
+  if (frames < 5 || !varied) {
+    fprintf(stderr, "FAIL %s: too few/varied video frames (%d)\n", file, frames);
+    return false;
+  }
+  if (!demux->seek(0.4)) {
+    fprintf(stderr, "FAIL %s: video seek failed\n", file);
+    return false;
+  }
+  dec->reset();
+  bool after_seek = false;
+  while (demux->next_packet(pkt)) {
+    out.clear();
+    if (!dec->decode(pkt.data.data(), pkt.data.size(), pkt.pts, out)) break;
+    if (!out.empty()) {
+      after_seek = true;
+      break;
+    }
+  }
+  if (!after_seek) {
+    fprintf(stderr, "FAIL %s: no frame after seek\n", file);
+    return false;
+  }
+  printf("ok %-18s video frames=%d\n", file, frames);
+  return true;
+}
+
+bool test_videos() {
+  bool ok = true;
+  if (!test_video_file("test_vp8.webm", VideoCodec::VP8, 160, 90)) ok = false;
+  if (!test_video_file("test_vp9.webm", VideoCodec::VP9, 160, 90)) ok = false;
+  if (!test_video_file("test_h264.mp4", VideoCodec::H264, 160, 90)) ok = false;
+  return ok;
 }
 
 }  // namespace
@@ -412,7 +504,8 @@ int main() {
   for (const Case& c : kCases) {
     if (!test_case(c)) ok = false;
   }
-  if (!test_aac_error()) ok = false;
+  if (!test_mp4_aac()) ok = false;
+  if (!test_videos()) ok = false;
   if (!test_recursive_directory()) ok = false;
   if (!test_directory_view()) ok = false;
   if (!test_state_store()) ok = false;

@@ -50,6 +50,8 @@ struct TuiStatus {
   bool repeat = false;
 };
 
+struct VideoFrame;
+
 struct TuiEntry {
   std::string label;
   std::string path;
@@ -129,7 +131,8 @@ class Tui {
   TuiHit hit_test(int x, int y) const;
 
   void draw(const TuiStatus& status, const float* samples, size_t sample_count,
-            int sample_rate);
+            int sample_rate, const VideoFrame* video = nullptr);
+  void set_color_enabled(bool enabled);
 
   static int terminal_width();
   static int terminal_height();

@@ -15,3 +15,15 @@ libopus 1.5.2
 libvorbis 1.3.7
   https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz
   License: BSD-3-Clause (see vorbis/COPYING)
+
+libvpx 1.17.0 (decoder-only subset, generic C configuration)
+  https://github.com/webmproject/libvpx
+  License: BSD-3-Clause (see vpx/LICENSE)
+
+OpenH264 2.7.0 (decoder-only subset, no assembly)
+  https://github.com/cisco/openh264
+  License: BSD-2-Clause (see openh264/LICENSE)
+
+Audio Hero Codecs (AAC-LC decoder subset)
+  https://github.com/bommerts/Audio-Hero-Codecs
+  License: MIT (see audiohero/LICENSE)

@@ -1,38 +1,42 @@
 .TH XPLAY 1 "December 2026" "xplay 0.1.0" "User Commands"
 .SH NAME
-xplay \- command line music player for MP3, FLAC, WAV, Ogg, Opus and WebM/MKA audio
+xplay \- command line audio and video player with ASCII video rendering
 .SH SYNOPSIS
 .B xplay
 .RI [ options ]
 .IR file | directory | playlist.m3u ...
 .SH DESCRIPTION
 .B xplay
-plays audio files and audio tracks found in WebM, MKA and MKV files.
-In a terminal it opens a full-screen TUI with a compact classical
-equalizer (at most five lines, vertical bars growing from the bottom
-up with peak markers) at the top, followed by a Winamp-style
-control panel above the playlist: transport buttons, elapsed/total
-time, volume bar, a seek/progress bar, and pause and repeat
-indicators, separated by blank spacer lines.  Below that is a
+plays audio files and audio/video files in WebM, MKV, MP4, M4A and MOV
+containers.  In a terminal it opens a full-screen TUI with a classical
+spectrum equalizer (capped at five lines, vertical bars growing from
+the bottom up with peak markers) for audio-only tracks, or an ASCII
+video area with the same dynamic region for video tracks (height is
+computed from the terminal size and video aspect ratio, leaving room
+for controls and playlist).  Below that is a Winamp-style control
+panel above the playlist: transport buttons, elapsed/total time,
+volume bar, a seek/progress bar, and pause and repeat indicators,
+separated by blank spacer lines.  Below that is a
 file/folder browser and
 playlist filling the rest of the screen; each track row starts with
 its duration in minutes and seconds in the first column.  Up/Down
 moves the playlist selection.  Enter enters the selected folder or
 plays the selected file, and Backspace goes up to the parent folder.
 When the input is a folder, the browser opens inside it and lets you
-navigate its subfolders and audio files.  The last track and playback
+navigate its subfolders and supported media files.  The last track and playback
 position for each folder input are saved and resumed automatically the
 next time xplay is started on that folder.
 .PP
-Supported audio formats are MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus, and
-Opus or Vorbis tracks inside WebM, MKA and MKV containers.  Video tracks
-in containers are ignored.  AAC audio (the usual codec in MP4 and M4A
-files) is not included in this build; those files are rejected with a
-clear error message.
+Supported audio codecs are MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus, AAC
+(MP4/M4A) and Opus or Vorbis tracks inside WebM, MKA and MKV containers.
+Supported video codecs are VP8 and VP9 in WebM/MKV and H.264 in
+MP4/M4A/MOV.  Video frames are decoded to I420, box-filtered to
+terminal cells and drawn as a monochrome ASCII ramp with optional ANSI
+256-color foreground (disabled by NO_COLOR or --no-color).
 .PP
 When given a directory, xplay recursively searches that directory and
-all subdirectories and plays every supported audio file found, in
-sorted order.  M3U and M3U8 playlists are expanded, with relative paths
+all subdirectories and plays every supported audio or video file
+found, in sorted order.  M3U and M3U8 playlists are expanded, with relative paths
 resolved against the playlist location.
 .SH OPTIONS
 .TP
@@ -48,6 +52,9 @@ time.  Useful for tests.
 .TP
 .B \-\-no\-tui
 Print plain "Playing" lines instead of the interactive status line.
+.TP
+.B \-\-no\-color
+Disable ANSI colors in the TUI, including ASCII video colors.
 .TP
 .B \-\-loop
 Repeat the playlist when it ends.

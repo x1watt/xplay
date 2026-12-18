@@ -61,8 +61,7 @@ std::unique_ptr<Decoder> open_decoder(const std::string& path, std::string& erro
     return make_miniaudio_decoder(path, "WAV", error);
   }
   if (head_len >= 8 && memcmp(head + 4, "ftyp", 4) == 0) {
-    error = probe_mp4_error(path);
-    return nullptr;
+    return make_mp4_audio_decoder(path, error);
   }
   if (head_len >= 3 && memcmp(head, "ID3", 3) == 0) {
     return make_miniaudio_decoder(path, "MP3", error);
@@ -83,8 +82,7 @@ std::unique_ptr<Decoder> open_decoder(const std::string& path, std::string& erro
     return make_matroska_decoder(path, error);
   }
   if (ext == "mp4" || ext == "m4a" || ext == "m4v" || ext == "mov") {
-    error = probe_mp4_error(path);
-    return nullptr;
+    return make_mp4_audio_decoder(path, error);
   }
   if (ext == "aac") {
     error = "AAC audio is not supported in this build";

@@ -8,6 +8,7 @@ struct Options {
   bool null_backend = false;
   bool no_tui = false;
   bool loop = false;
+  bool no_color = false;
   bool show_help = false;
   bool show_version = false;
   bool info_mode = false;

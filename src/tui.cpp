@@ -1,5 +1,7 @@
 #include "tui.h"
 
+#include "video_frame.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -582,6 +584,11 @@ void Tui::set_active_tab(int tab) {
 
 int Tui::active_tab() const { return impl_->active_tab; }
 
+void Tui::set_color_enabled(bool enabled) {
+  impl_->color = enabled;
+  impl_->force_redraw = true;
+}
+
 void Tui::toggle_help() {
   impl_->help_visible = !impl_->help_visible;
   impl_->force_redraw = true;
@@ -718,7 +725,7 @@ int Tui::terminal_width() { return terminal_cols(); }
 int Tui::terminal_height() { return terminal_rows(); }
 
 void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_count,
-               int sample_rate) {
+               int sample_rate, const VideoFrame* video) {
   if (!impl_->interactive || !impl_->started) return;
   int cols = terminal_cols();
   int rows = terminal_rows();
@@ -766,11 +773,32 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     return;
   }
 
-  int eq_rows = std::min(kMaxEqRows, std::max(1, rows - 8));
-  int list_rows = rows - eq_rows - 7;
-  if (list_rows < 1) {
-    list_rows = 1;
-    eq_rows = std::max(1, rows - 8);
+  int eq_rows = 0;
+  int list_rows = 0;
+  int avail = rows - 7;
+  if (video && video->width > 0 && video->height > 0) {
+    int min_playlist = std::min(8, std::max(3, rows / 5));
+    min_playlist = std::min(min_playlist, std::max(1, avail - 3));
+    int max_video = avail - min_playlist;
+    double desired = (double)cols * (double)video->height /
+                     ((double)video->width * 2.0);
+    int vrows = (int)std::lround(desired);
+    if (vrows < 3) vrows = 3;
+    if (vrows > max_video) vrows = max_video;
+    if (vrows < 1) vrows = 1;
+    eq_rows = vrows;
+    list_rows = avail - eq_rows;
+    if (list_rows < 1) {
+      list_rows = 1;
+      eq_rows = std::max(1, avail - 1);
+    }
+  } else {
+    eq_rows = std::min(kMaxEqRows, std::max(1, rows - 8));
+    list_rows = rows - eq_rows - 7;
+    if (list_rows < 1) {
+      list_rows = 1;
+      eq_rows = std::max(1, rows - 8);
+    }
   }
   impl_->layout_control_row = eq_rows + 1;
   impl_->layout_progress_row = eq_rows + 3;
@@ -779,6 +807,101 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   impl_->layout_list_rows = list_rows;
   impl_->layout_help_row = rows - 1;
 
+  bool video_rendered = false;
+  if (video && video->width > 0 && video->height > 0 &&
+      video->y.size() >= (size_t)video->width * (size_t)video->height) {
+    video_rendered = true;
+    const double cell_aspect = 2.0;
+    double video_aspect = (double)video->width / (double)video->height;
+    double region_aspect = (double)cols / ((double)eq_rows * cell_aspect);
+    int cell_cols = 1;
+    int cell_rows = 1;
+    if (region_aspect > video_aspect) {
+      cell_rows = eq_rows;
+      cell_cols = (int)lround((double)eq_rows * cell_aspect * video_aspect);
+    } else {
+      cell_cols = cols;
+      cell_rows = (int)lround((double)cols / (cell_aspect * video_aspect));
+    }
+    if (cell_cols < 1) cell_cols = 1;
+    if (cell_cols > cols) cell_cols = cols;
+    if (cell_rows < 1) cell_rows = 1;
+    if (cell_rows > eq_rows) cell_rows = eq_rows;
+    int off_x = (cols - cell_cols) / 2;
+    int off_y = (eq_rows - cell_rows) / 2;
+    const std::string ramp = " .:-=+*#%@";
+    int cw = video->chroma_width > 0 ? video->chroma_width : (video->width + 1) / 2;
+    int ch = video->chroma_height > 0 ? video->chroma_height : (video->height + 1) / 2;
+    bool have_chroma = video->u.size() >= (size_t)cw * (size_t)ch &&
+                       video->v.size() >= (size_t)cw * (size_t)ch;
+    for (int r = 0; r < eq_rows; ++r) {
+      begin_line();
+      int vy = r - off_y;
+      bool in_row = vy >= 0 && vy < cell_rows;
+      for (int x = 0; x < cols; ++x) {
+        int vx = x - off_x;
+        if (!in_row || vx < 0 || vx >= cell_cols) {
+          frame.push_back(' ');
+          continue;
+        }
+        int sx0 = (int)((int64_t)vx * video->width / cell_cols);
+        int sx1 = (int)((int64_t)(vx + 1) * video->width / cell_cols);
+        int sy0 = (int)((int64_t)vy * video->height / cell_rows);
+        int sy1 = (int)((int64_t)(vy + 1) * video->height / cell_rows);
+        if (sx1 <= sx0) sx1 = sx0 + 1;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        if (sx1 > video->width) sx1 = video->width;
+        if (sy1 > video->height) sy1 = video->height;
+        int step_x = std::max(1, (sx1 - sx0) / 8);
+        int step_y = std::max(1, (sy1 - sy0) / 8);
+        int sum_y = 0, sum_u = 0, sum_v = 0, cnt = 0;
+        for (int sy = sy0; sy < sy1; sy += step_y) {
+          int cy = (int)((int64_t)sy * ch / video->height);
+          if (cy >= ch) cy = ch - 1;
+          for (int sx = sx0; sx < sx1; sx += step_x) {
+            int cx = (int)((int64_t)sx * cw / video->width);
+            if (cx >= cw) cx = cw - 1;
+            sum_y += video->y[(size_t)sy * (size_t)video->width + (size_t)sx];
+            if (have_chroma) {
+              sum_u += video->u[(size_t)cy * (size_t)cw + (size_t)cx];
+              sum_v += video->v[(size_t)cy * (size_t)cw + (size_t)cx];
+            }
+            ++cnt;
+          }
+        }
+        int yv = cnt > 0 ? sum_y / cnt : 0;
+        int uv = cnt > 0 ? sum_u / cnt : 128;
+        int vv = cnt > 0 ? sum_v / cnt : 128;
+        char ch_ascii = ramp[(size_t)((yv * ((int)ramp.size() - 1)) / 255)];
+        if (color) {
+          int cc = yv;
+          int d = uv - 128;
+          int e = vv - 128;
+          int rr = cc + (91881 * e) / 65536;
+          int gg = cc - (22554 * d + 46802 * e) / 65536;
+          int bb = cc + (116130 * d) / 65536;
+          if (rr < 0) rr = 0;
+          if (rr > 255) rr = 255;
+          if (gg < 0) gg = 0;
+          if (gg > 255) gg = 255;
+          if (bb < 0) bb = 0;
+          if (bb > 255) bb = 255;
+          int cr = (rr * 5 + 127) / 255;
+          int cg = (gg * 5 + 127) / 255;
+          int cb = (bb * 5 + 127) / 255;
+          int idx = 16 + 36 * cr + 6 * cg + cb;
+          char buf[24];
+          snprintf(buf, sizeof(buf), "\x1b[38;5;%dm", idx);
+          frame += buf;
+        }
+        frame.push_back(ch_ascii);
+      }
+      if (color) frame += "\x1b[0m";
+      end_line();
+    }
+  }
+
+  if (!video_rendered) {
   const size_t n = kFftSize;
   std::vector<float> re(n, 0.0f);
   std::vector<float> im(n, 0.0f);
@@ -883,6 +1006,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (written < cols) frame.append((size_t)(cols - written), ' ');
     if (color) frame += "\x1b[0m";
     end_line();
+  }
   }
 
   begin_line();

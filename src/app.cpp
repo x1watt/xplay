@@ -27,6 +27,7 @@
 #include "state.h"
 #include "tui.h"
 #include "util.h"
+#include "video_player.h"
 
 namespace {
 
@@ -335,6 +336,7 @@ int run_app(const Options& opts) {
 
   Tui tui;
   bool use_tui = tui.interactive() && !opts.no_tui;
+  if (opts.no_color) tui.set_color_enabled(false);
   TuiGuard guard;
   std::vector<ViewState> view_stack;
   std::vector<ViewState> fav_view_stack;
@@ -491,6 +493,12 @@ int run_app(const Options& opts) {
       }
       tui.update_track_label(track_key, name);
       tui.set_playing_path(track_key);
+    }
+    std::unique_ptr<VideoTrack> video_track;
+    if (use_tui) {
+      std::string video_err;
+      video_track = VideoTrack::create(path, video_err);
+      if (video_track) video_track->start(player.get());
     }
 
     bool change_track = false;
@@ -705,7 +713,8 @@ int run_app(const Options& opts) {
         std::vector<std::pair<std::string, ProbeResult>> probe_updates;
         prober.poll(probe_updates);
         for (auto& pu : probe_updates) apply_probe_update(pu.first, pu.second);
-        Key k = tui.poll_key(60);
+        int poll_ms = video_track ? 30 : 60;
+        Key k = tui.poll_key(poll_ms);
         bool modal_handled = false;
         if (tui.input_prompt_open()) {
           modal_handled = true;
@@ -913,12 +922,18 @@ int run_app(const Options& opts) {
         st.paused = player->paused();
         st.repeat = repeat_single;
         size_t got = player->copy_recent_samples(viz.data(), viz.size());
-        tui.draw(st, viz.data(), got, player->output_sample_rate());
+        VideoFramePtr vframe = video_track ? video_track->current_frame() : nullptr;
+        tui.draw(st, viz.data(), got, player->output_sample_rate(),
+                 vframe.get());
         maybe_periodic_save();
       }
       finished = player->finished();
     }
 
+    if (video_track) {
+      video_track->stop();
+      video_track.reset();
+    }
     save_progress(finished ? 0.0 : player->position());
     player->stop();
     player.reset();
@@ -943,14 +958,16 @@ void print_usage(FILE* out) {
   fprintf(out,
           "Usage: xplay [options] <file|directory|playlist.m3u>...\n"
           "\n"
-          "Plays music from MP3, FLAC, WAV, Ogg Vorbis/Opus and WebM/MKA files\n"
-          "(audio tracks only).\n"
+          "Plays audio and video: MP3, FLAC, WAV, Ogg Vorbis/Opus, WebM/MKV\n"
+          "(VP8/VP9 video + Opus/Vorbis audio) and MP4/M4A/MOV (H.264 + AAC).\n"
+          "Video is rendered as ASCII/ANSI art in the TUI.\n"
           "\n"
           "Options:\n"
           "  -h, --help          show this help and exit\n"
           "  -V, --version       show version and exit\n"
           "      --null          use the null audio backend (no sound)\n"
           "      --no-tui        plain output, no interactive status line\n"
+          "      --no-color      disable ANSI colors in the TUI\n"
           "      --loop          repeat the playlist when it ends\n"
           "  -v, --volume N      initial volume, 0-100 (default 100)\n"
           "      --seek SEC      start playback at SEC seconds (first track)\n"
@@ -994,6 +1011,8 @@ bool parse_args(int argc, char** argv, Options& opts, std::string& error) {
         opts.null_backend = true;
       } else if (a == "--no-tui") {
         opts.no_tui = true;
+      } else if (a == "--no-color") {
+        opts.no_color = true;
       } else if (a == "--loop") {
         opts.loop = true;
       } else if (a == "--info") {

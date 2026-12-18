@@ -69,6 +69,158 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/opus EXCLUDE_FROM_ALL)
 
+set(XPLAY_OPENH264_COMMON_SOURCES
+  third_party/openh264/codec/common/src/common_tables.cpp
+  third_party/openh264/codec/common/src/copy_mb.cpp
+  third_party/openh264/codec/common/src/cpu.cpp
+  third_party/openh264/codec/common/src/crt_util_safe_x.cpp
+  third_party/openh264/codec/common/src/deblocking_common.cpp
+  third_party/openh264/codec/common/src/expand_pic.cpp
+  third_party/openh264/codec/common/src/intra_pred_common.cpp
+  third_party/openh264/codec/common/src/mc.cpp
+  third_party/openh264/codec/common/src/memory_align.cpp
+  third_party/openh264/codec/common/src/sad_common.cpp
+  third_party/openh264/codec/common/src/utils.cpp
+  third_party/openh264/codec/common/src/welsCodecTrace.cpp
+  third_party/openh264/codec/common/src/WelsTaskThread.cpp
+  third_party/openh264/codec/common/src/WelsThread.cpp
+  third_party/openh264/codec/common/src/WelsThreadLib.cpp
+  third_party/openh264/codec/common/src/WelsThreadPool.cpp)
+set(XPLAY_OPENH264_DECODER_SOURCES
+  third_party/openh264/codec/decoder/core/src/au_parser.cpp
+  third_party/openh264/codec/decoder/core/src/bit_stream.cpp
+  third_party/openh264/codec/decoder/core/src/cabac_decoder.cpp
+  third_party/openh264/codec/decoder/core/src/deblocking.cpp
+  third_party/openh264/codec/decoder/core/src/decode_mb_aux.cpp
+  third_party/openh264/codec/decoder/core/src/decode_slice.cpp
+  third_party/openh264/codec/decoder/core/src/decoder.cpp
+  third_party/openh264/codec/decoder/core/src/decoder_core.cpp
+  third_party/openh264/codec/decoder/core/src/decoder_data_tables.cpp
+  third_party/openh264/codec/decoder/core/src/error_concealment.cpp
+  third_party/openh264/codec/decoder/core/src/fmo.cpp
+  third_party/openh264/codec/decoder/core/src/get_intra_predictor.cpp
+  third_party/openh264/codec/decoder/core/src/manage_dec_ref.cpp
+  third_party/openh264/codec/decoder/core/src/memmgr_nal_unit.cpp
+  third_party/openh264/codec/decoder/core/src/mv_pred.cpp
+  third_party/openh264/codec/decoder/core/src/parse_mb_syn_cabac.cpp
+  third_party/openh264/codec/decoder/core/src/parse_mb_syn_cavlc.cpp
+  third_party/openh264/codec/decoder/core/src/pic_queue.cpp
+  third_party/openh264/codec/decoder/core/src/rec_mb.cpp
+  third_party/openh264/codec/decoder/core/src/wels_decoder_thread.cpp
+  third_party/openh264/codec/decoder/plus/src/welsDecoderExt.cpp)
+add_library(openh264 STATIC ${XPLAY_OPENH264_COMMON_SOURCES} ${XPLAY_OPENH264_DECODER_SOURCES})
+target_include_directories(openh264 PUBLIC
+  third_party/openh264/codec/api/wels
+  third_party/openh264/codec/common/inc
+  PRIVATE
+  third_party/openh264/codec/decoder/core/inc
+  third_party/openh264/codec/decoder/plus/inc)
+if(MSVC)
+  target_compile_definitions(openh264 PRIVATE _CRT_SECURE_NO_WARNINGS)
+  target_compile_options(openh264 PRIVATE /wd4244 /wd4100 /wd4189 /wd4456 /wd4457 /wd4458)
+endif()
+
+add_library(audiohero_aac STATIC
+  third_party/audiohero/src/ahaac_decode.c
+  third_party/audiohero/src/ahaac_tables.c)
+target_include_directories(audiohero_aac PUBLIC third_party/audiohero/include)
+target_compile_features(audiohero_aac PRIVATE c_std_11)
+if(MSVC)
+  target_compile_definitions(audiohero_aac PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+
+set(XPLAY_VPX_SOURCES
+  third_party/vpx/vp8/common/alloccommon.c
+  third_party/vpx/vp8/common/blockd.c
+  third_party/vpx/vp8/common/dequantize.c
+  third_party/vpx/vp8/common/entropy.c
+  third_party/vpx/vp8/common/entropymode.c
+  third_party/vpx/vp8/common/entropymv.c
+  third_party/vpx/vp8/common/extend.c
+  third_party/vpx/vp8/common/filter.c
+  third_party/vpx/vp8/common/findnearmv.c
+  third_party/vpx/vp8/common/generic/systemdependent.c
+  third_party/vpx/vp8/common/idct_blk.c
+  third_party/vpx/vp8/common/idctllm.c
+  third_party/vpx/vp8/common/loopfilter_filters.c
+  third_party/vpx/vp8/common/mbpitch.c
+  third_party/vpx/vp8/common/modecont.c
+  third_party/vpx/vp8/common/quant_common.c
+  third_party/vpx/vp8/common/reconinter.c
+  third_party/vpx/vp8/common/reconintra4x4.c
+  third_party/vpx/vp8/common/reconintra.c
+  third_party/vpx/vp8/common/rtcd.c
+  third_party/vpx/vp8/common/setupintrarecon.c
+  third_party/vpx/vp8/common/swapyv12buffer.c
+  third_party/vpx/vp8/common/treecoder.c
+  third_party/vpx/vp8/common/vp8_loopfilter.c
+  third_party/vpx/vp8/decoder/dboolhuff.c
+  third_party/vpx/vp8/decoder/decodeframe.c
+  third_party/vpx/vp8/decoder/decodemv.c
+  third_party/vpx/vp8/decoder/detokenize.c
+  third_party/vpx/vp8/decoder/onyxd_if.c
+  third_party/vpx/vp8/vp8_dx_iface.c
+  third_party/vpx/vp9/common/vp9_alloccommon.c
+  third_party/vpx/vp9/common/vp9_blockd.c
+  third_party/vpx/vp9/common/vp9_common_data.c
+  third_party/vpx/vp9/common/vp9_entropy.c
+  third_party/vpx/vp9/common/vp9_entropymode.c
+  third_party/vpx/vp9/common/vp9_entropymv.c
+  third_party/vpx/vp9/common/vp9_filter.c
+  third_party/vpx/vp9/common/vp9_frame_buffers.c
+  third_party/vpx/vp9/common/vp9_idct.c
+  third_party/vpx/vp9/common/vp9_loopfilter.c
+  third_party/vpx/vp9/common/vp9_mvref_common.c
+  third_party/vpx/vp9/common/vp9_pred_common.c
+  third_party/vpx/vp9/common/vp9_quant_common.c
+  third_party/vpx/vp9/common/vp9_reconinter.c
+  third_party/vpx/vp9/common/vp9_reconintra.c
+  third_party/vpx/vp9/common/vp9_rtcd.c
+  third_party/vpx/vp9/common/vp9_scale.c
+  third_party/vpx/vp9/common/vp9_scan.c
+  third_party/vpx/vp9/common/vp9_seg_common.c
+  third_party/vpx/vp9/common/vp9_thread_common.c
+  third_party/vpx/vp9/common/vp9_tile_common.c
+  third_party/vpx/vp9/decoder/vp9_decodeframe.c
+  third_party/vpx/vp9/decoder/vp9_decodemv.c
+  third_party/vpx/vp9/decoder/vp9_decoder.c
+  third_party/vpx/vp9/decoder/vp9_detokenize.c
+  third_party/vpx/vp9/decoder/vp9_dsubexp.c
+  third_party/vpx/vp9/decoder/vp9_job_queue.c
+  third_party/vpx/vp9/vp9_dx_iface.c
+  third_party/vpx/vp9/vp9_iface_common.c
+  third_party/vpx/vpx_dsp/bitreader_buffer.c
+  third_party/vpx/vpx_dsp/bitreader.c
+  third_party/vpx/vpx_dsp/intrapred.c
+  third_party/vpx/vpx_dsp/inv_txfm.c
+  third_party/vpx/vpx_dsp/loopfilter.c
+  third_party/vpx/vpx_dsp/prob.c
+  third_party/vpx/vpx_dsp/skin_detection.c
+  third_party/vpx/vpx_dsp/vpx_convolve.c
+  third_party/vpx/vpx_dsp/vpx_dsp_rtcd.c
+  third_party/vpx/vpx_mem/vpx_mem.c
+  third_party/vpx/vpx_scale/generic/gen_scalers.c
+  third_party/vpx/vpx_scale/generic/vpx_scale.c
+  third_party/vpx/vpx_scale/generic/yv12config.c
+  third_party/vpx/vpx_scale/generic/yv12extend.c
+  third_party/vpx/vpx_scale/vpx_scale_rtcd.c
+  third_party/vpx/vpx/src/vpx_codec.c
+  third_party/vpx/vpx/src/vpx_decoder.c
+  third_party/vpx/vpx/src/vpx_encoder.c
+  third_party/vpx/vpx/src/vpx_image.c
+  third_party/vpx/vpx_util/vpx_thread.c
+  third_party/vpx/vpx_util/vpx_write_yuv_frame.c
+  third_party/vpx/vpx_config.c)
+
+add_library(vpx STATIC ${XPLAY_VPX_SOURCES})
+target_include_directories(vpx PUBLIC third_party/vpx)
+target_compile_features(vpx PRIVATE c_std_11)
+if(MSVC)
+  target_compile_definitions(vpx PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+
 # ---------------------------------------------------------------------------
 # xplay
 # ---------------------------------------------------------------------------
@@ -81,14 +233,18 @@ add_library(xplay_core STATIC
   src/demux_ogg.cpp
   src/demux_matroska.cpp
   src/demux_mp4.cpp
+  src/mp4_parse.cpp
   src/metadata.cpp
   src/playlist.cpp
   src/favorites.cpp
   src/probe.cpp
-  src/state.cpp)
+  src/state.cpp
+  src/video_decode.cpp
+  src/video_demux.cpp
+  src/video_player.cpp)
 target_include_directories(xplay_core PUBLIC src)
 target_link_libraries(xplay_core PUBLIC
-  xplay_miniaudio ogg vorbis opus)
+  xplay_miniaudio ogg vorbis opus vpx openh264 audiohero_aac)
 if(UNIX AND NOT APPLE)
   target_link_libraries(xplay_core PUBLIC m)
 endif()
