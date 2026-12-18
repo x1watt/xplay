@@ -15,10 +15,12 @@
 #include <vector>
 
 #include "decoder.h"
+#include "favorites.h"
 #include "player.h"
 #include "playlist.h"
 #include "state.h"
 #include "tui.h"
+#include "util.h"
 
 namespace {
 
@@ -91,6 +93,7 @@ bool build_root_entries(const std::vector<std::string>& inputs,
 struct ViewState {
   std::vector<TuiEntry> entries;
   size_t selected = 0;
+  std::string list_name;
 };
 
 bool is_within_folder(const std::string& track_key, const std::string& folder_key) {
@@ -213,6 +216,30 @@ int run_app(const Options& opts) {
   }
   StateStore state_store;
   state_store.load();
+  FavoritesStore favorites;
+  favorites.load();
+
+  auto build_favorites_root_entries = [&]() -> std::vector<TuiEntry> {
+    std::vector<TuiEntry> out;
+    for (const FavoriteList& l : favorites.lists()) {
+      out.push_back({l.name, l.name, true, 0.0});
+    }
+    return out;
+  };
+  auto build_favorites_list_entries =
+      [&](const std::string& list_name) -> std::vector<TuiEntry> {
+    std::vector<TuiEntry> out;
+    for (const FavoriteList& l : favorites.lists()) {
+      if (l.name != list_name) continue;
+      for (const FavoriteItem& item : l.items) {
+        std::string key = canonical_key(item.path);
+        std::string label = item.label.empty() ? filename_title(key) : item.label;
+        out.push_back({label, key, false, duration_for_path(key, duration_cache)});
+      }
+      break;
+    }
+    return out;
+  };
 
   size_t idx = 0;
   double pending_seek = -1.0;
@@ -237,6 +264,8 @@ int run_app(const Options& opts) {
   bool use_tui = tui.interactive() && !opts.no_tui;
   TuiGuard guard;
   std::vector<ViewState> view_stack;
+  std::vector<ViewState> fav_view_stack;
+  bool favorites_tab = false;
   if (use_tui) {
     std::vector<TuiEntry> root_entries;
     std::string rerr;
@@ -244,20 +273,22 @@ int run_app(const Options& opts) {
       fprintf(stderr, "xplay: %s\n", rerr.c_str());
       return 1;
     }
-    view_stack.push_back({root_entries, 0});
+    view_stack.push_back({root_entries, 0, ""});
     if (opts.inputs.size() == 1) {
       std::error_code ec;
       if (fs::is_directory(opts.inputs[0], ec) && !ec) {
         std::vector<BrowserEntry> sub;
         std::string lerr;
         if (list_directory_view(opts.inputs[0], sub, lerr)) {
-          view_stack.push_back({make_tui_entries(sub, duration_cache), 0});
+          view_stack.push_back({make_tui_entries(sub, duration_cache), 0, ""});
         }
       }
     }
+    fav_view_stack.push_back({build_favorites_root_entries(), 0, ""});
     tui.begin();
     guard.tui = &tui;
     guard.active = true;
+    tui.set_active_tab(0);
     tui.set_view(view_stack.back().entries);
     tui.set_selected(view_stack.back().selected);
     if (!resume_track.empty()) {
@@ -359,6 +390,9 @@ int run_app(const Options& opts) {
       }
       finished = player->finished();
     } else {
+      auto active_stack = [&]() -> std::vector<ViewState>& {
+        return favorites_tab ? fav_view_stack : view_stack;
+      };
       auto request_next = [&]() -> bool {
         if (idx + 1 < playlist.size()) {
           idx = idx + 1;
@@ -381,17 +415,76 @@ int run_app(const Options& opts) {
         }
         return false;
       };
-      auto activate_selected = [&]() -> bool {
-        if (view_stack.empty()) return false;
-        size_t sel = tui.selected();
-        if (sel >= view_stack.back().entries.size()) return false;
-        TuiEntry e = view_stack.back().entries[sel];
+      auto ensure_playlist_index = [&](const std::string& path) -> size_t {
+        std::string key = canonical_key(path);
+        auto it = path_index.find(key);
+        if (it != path_index.end()) return it->second;
+        size_t new_idx = playlist.size();
+        playlist.push_back(key);
+        path_index[key] = new_idx;
+        if (duration_cache.find(key) == duration_cache.end()) {
+          duration_cache[key] = duration_for_path(key, duration_cache);
+        }
+        return new_idx;
+      };
+      auto refresh_favorites_views = [&]() {
+        if (fav_view_stack.empty()) {
+          fav_view_stack.push_back({build_favorites_root_entries(), 0, ""});
+        } else {
+          fav_view_stack[0].entries = build_favorites_root_entries();
+          for (size_t i = 1; i < fav_view_stack.size(); ++i) {
+            fav_view_stack[i].entries =
+                build_favorites_list_entries(fav_view_stack[i].list_name);
+          }
+        }
+        if (favorites_tab && !fav_view_stack.empty()) {
+          size_t sel = fav_view_stack.back().selected;
+          tui.set_view(fav_view_stack.back().entries);
+          tui.set_selected(sel);
+          fav_view_stack.back().selected = tui.selected();
+        }
+      };
+      auto switch_tab = [&](bool fav) {
+        favorites_tab = fav;
+        tui.set_active_tab(fav ? 1 : 0);
+        auto& st = active_stack();
+        if (!st.empty()) {
+          tui.set_view(st.back().entries);
+          tui.set_selected(st.back().selected);
+        }
+        tui.set_error("");
+      };
+      auto activate_entry = [&](const TuiEntry& e) -> bool {
+        if (favorites_tab) {
+          if (e.is_dir) {
+            std::vector<TuiEntry> items = build_favorites_list_entries(e.path);
+            size_t sel = tui.selected();
+            fav_view_stack.back().selected = sel;
+            fav_view_stack.push_back({items, 0, e.path});
+            tui.set_view(fav_view_stack.back().entries);
+            tui.set_selected(0);
+            tui.set_error("");
+            return false;
+          }
+          std::error_code ec;
+          if (!fs::exists(e.path, ec) || ec) {
+            tui.set_error("file not found: " + e.path);
+            return false;
+          }
+          size_t target = ensure_playlist_index(e.path);
+          if (target != idx) {
+            idx = target;
+            return true;
+          }
+          return false;
+        }
         if (e.is_dir) {
           std::vector<BrowserEntry> sub;
           std::string lerr;
           if (list_directory_view(e.path, sub, lerr)) {
+            size_t sel = tui.selected();
             view_stack.back().selected = sel;
-            view_stack.push_back({make_tui_entries(sub, duration_cache), 0});
+            view_stack.push_back({make_tui_entries(sub, duration_cache), 0, ""});
             tui.set_view(view_stack.back().entries);
             tui.set_selected(0);
             tui.set_error("");
@@ -400,72 +493,221 @@ int run_app(const Options& opts) {
           }
           return false;
         }
-        auto it = path_index.find(e.path);
-        if (it == path_index.end()) {
-          tui.set_error("track not found in playlist: " + e.path);
-          return false;
-        }
-        if (it->second != idx) {
-          idx = it->second;
+        size_t target = ensure_playlist_index(e.path);
+        if (target != idx) {
+          idx = target;
           return true;
         }
         return false;
       };
+      auto activate_selected = [&]() -> bool {
+        auto& st = active_stack();
+        if (st.empty()) return false;
+        size_t sel = tui.selected();
+        if (sel >= st.back().entries.size()) return false;
+        TuiEntry e = st.back().entries[sel];
+        return activate_entry(e);
+      };
+      auto favorite_target = [&](TuiEntry& out) -> bool {
+        auto& st = active_stack();
+        if (!st.empty()) {
+          size_t sel = tui.selected();
+          if (sel < st.back().entries.size()) {
+            const TuiEntry& e = st.back().entries[sel];
+            if (!e.is_dir) {
+              out = e;
+              return true;
+            }
+          }
+        }
+        if (!track_key.empty()) {
+          out.label = name;
+          out.path = track_key;
+          out.is_dir = false;
+          out.duration = player->duration();
+          return true;
+        }
+        return false;
+      };
+      auto any_modal_open = [&]() -> bool {
+        return tui.help_visible() || tui.favorite_picker_open() ||
+               tui.input_prompt_open();
+      };
+      bool modal_auto_paused = false;
+      auto ensure_modal_pause = [&]() {
+        if (!player->paused()) {
+          player->set_paused(true);
+          modal_auto_paused = true;
+        }
+      };
+      auto restore_modal_pause = [&]() {
+        if (!any_modal_open() && modal_auto_paused) {
+          player->set_paused(false);
+          modal_auto_paused = false;
+        }
+      };
+      auto digit_from_key = [](Key k) -> int {
+        switch (k) {
+          case Key::Digit1: return 1;
+          case Key::Digit2: return 2;
+          case Key::Digit3: return 3;
+          case Key::Digit4: return 4;
+          case Key::Digit5: return 5;
+          case Key::Digit6: return 6;
+          case Key::Digit7: return 7;
+          case Key::Digit8: return 8;
+          case Key::Digit9: return 9;
+          default: return 0;
+        }
+      };
+      std::string fav_target_path;
+      std::string fav_target_label;
       auto last_click_time = std::chrono::steady_clock::time_point::min();
       size_t last_click_row = static_cast<size_t>(-1);
+
       while (!player->finished() && !g_interrupt) {
         Key k = tui.poll_key(60);
-        if (k == Key::Quit) {
-          quit = true;
-          break;
-        } else if (k == Key::Pause) {
-          player->toggle_pause();
-        } else if (k == Key::VolumeUp) {
-          player->set_volume(player->volume() + 0.05);
-        } else if (k == Key::VolumeDown) {
-          player->set_volume(player->volume() - 0.05);
-        } else if (k == Key::SeekForward) {
-          player->seek_relative(5.0);
-        } else if (k == Key::SeekBack) {
-          player->seek_relative(-5.0);
-        } else if (k == Key::SelectUp) {
-          tui.select_relative(-1);
-          if (!view_stack.empty()) view_stack.back().selected = tui.selected();
-        } else if (k == Key::SelectDown) {
-          tui.select_relative(1);
-          if (!view_stack.empty()) view_stack.back().selected = tui.selected();
-        } else if (k == Key::Back) {
-          if (view_stack.size() > 1) {
-            view_stack.pop_back();
-            tui.set_view(view_stack.back().entries);
-            tui.set_selected(view_stack.back().selected);
-            tui.set_error("");
+        bool modal_handled = false;
+        if (tui.input_prompt_open()) {
+          modal_handled = true;
+          if (k == Key::TextInput) {
+            char c = 0;
+            if (tui.take_text_char(c)) tui.input_prompt_append(c);
+          } else if (k == Key::Back) {
+            tui.input_prompt_backspace();
+          } else if (k == Key::PlaySelected) {
+            std::string nm = trim_ascii(tui.input_prompt_text());
+            tui.close_input_prompt();
+            if (!nm.empty()) {
+              std::string ferr;
+              if (!favorites.add_list(nm, ferr)) {
+                tui.set_error(ferr);
+              } else {
+                refresh_favorites_views();
+                if (favorites_tab && fav_view_stack.size() == 1) {
+                  size_t new_index = favorites.lists().size() - 1;
+                  tui.set_view(fav_view_stack[0].entries);
+                  tui.set_selected(new_index);
+                  fav_view_stack[0].selected = tui.selected();
+                }
+                tui.set_notice("Created list '" + nm + "'");
+              }
+            }
+          } else if (k == Key::Cancel) {
+            tui.close_input_prompt();
           }
-        } else if (k == Key::RepeatToggle) {
-          repeat_single = !repeat_single;
-        } else if (k == Key::HelpToggle) {
-          tui.toggle_help();
-        } else if (k == Key::Next) {
-          if (request_next()) {
-            change_track = true;
-            break;
-          }
-        } else if (k == Key::Prev) {
-          if (request_prev()) {
-            change_track = true;
-            break;
-          }
-        } else if (k == Key::PlaySelected) {
-          if (activate_selected()) {
-            change_track = true;
-            break;
-          }
-        } else if (k == Key::MouseClick) {
-          TuiClick click;
-          if (tui.take_click(click)) {
-            if (tui.help_visible()) {
-              tui.toggle_help();
+          restore_modal_pause();
+        } else if (tui.favorite_picker_open()) {
+          modal_handled = true;
+          int digit = digit_from_key(k);
+          if (k == Key::Cancel) {
+            tui.close_favorite_picker();
+          } else if (digit >= 1 && digit <= 9) {
+            tui.close_favorite_picker();
+            const auto& lists = favorites.lists();
+            if ((size_t)digit <= lists.size()) {
+              std::string lname = lists[(size_t)digit - 1].name;
+              std::string ferr;
+              if (!favorites.add_item((size_t)digit - 1, fav_target_path,
+                                      fav_target_label, ferr)) {
+                tui.set_error(ferr);
+              } else {
+                refresh_favorites_views();
+                tui.set_notice("Added to '" + lname + "'");
+              }
             } else {
+              tui.set_error("no favorite list number " + std::to_string(digit));
+            }
+          }
+          restore_modal_pause();
+        } else if (tui.help_visible()) {
+          modal_handled = true;
+          if (k == Key::HelpToggle || k == Key::Cancel) {
+            tui.toggle_help();
+            restore_modal_pause();
+          } else if (k == Key::MouseClick) {
+            TuiClick c;
+            if (tui.take_click(c)) {
+              tui.toggle_help();
+              restore_modal_pause();
+            }
+          }
+        }
+
+        if (!modal_handled) {
+          if (k == Key::Quit) {
+            quit = true;
+            break;
+          } else if (k == Key::Pause) {
+            player->toggle_pause();
+          } else if (k == Key::VolumeUp) {
+            player->set_volume(player->volume() + 0.05);
+          } else if (k == Key::VolumeDown) {
+            player->set_volume(player->volume() - 0.05);
+          } else if (k == Key::SeekForward) {
+            player->seek_relative(5.0);
+          } else if (k == Key::SeekBack) {
+            player->seek_relative(-5.0);
+          } else if (k == Key::SelectUp) {
+            tui.select_relative(-1);
+            auto& st = active_stack();
+            if (!st.empty()) st.back().selected = tui.selected();
+          } else if (k == Key::SelectDown) {
+            tui.select_relative(1);
+            auto& st = active_stack();
+            if (!st.empty()) st.back().selected = tui.selected();
+          } else if (k == Key::Back) {
+            auto& st = active_stack();
+            if (st.size() > 1) {
+              st.pop_back();
+              tui.set_view(st.back().entries);
+              tui.set_selected(st.back().selected);
+              tui.set_error("");
+            }
+          } else if (k == Key::RepeatToggle) {
+            repeat_single = !repeat_single;
+          } else if (k == Key::SwitchTab) {
+            switch_tab(!favorites_tab);
+          } else if (k == Key::HelpToggle) {
+            ensure_modal_pause();
+            tui.toggle_help();
+          } else if (k == Key::Favorite) {
+            TuiEntry target;
+            if (!favorite_target(target)) {
+              tui.set_error("select a music or play a track first");
+            } else {
+              fav_target_path = target.path;
+              fav_target_label = target.label;
+              std::vector<std::string> names;
+              for (const FavoriteList& l : favorites.lists()) names.push_back(l.name);
+              ensure_modal_pause();
+              tui.open_favorite_picker(target.label, names);
+            }
+          } else if (k == Key::NewList) {
+            if (!favorites_tab) {
+              tui.set_error("switch to Favorites tab (Tab) to create a list");
+            } else {
+              ensure_modal_pause();
+              tui.open_input_prompt("New favorite list");
+            }
+          } else if (k == Key::Next) {
+            if (request_next()) {
+              change_track = true;
+              break;
+            }
+          } else if (k == Key::Prev) {
+            if (request_prev()) {
+              change_track = true;
+              break;
+            }
+          } else if (k == Key::PlaySelected) {
+            if (activate_selected()) {
+              change_track = true;
+              break;
+            }
+          } else if (k == Key::MouseClick) {
+            TuiClick click;
+            if (tui.take_click(click)) {
               TuiHit hit = tui.hit_test(click.x, click.y);
               if (hit.target == TuiTarget::Prev) {
                 if (request_prev()) {
@@ -484,11 +726,15 @@ int run_app(const Options& opts) {
                 if (dur > 0.0) player->request_seek(hit.fraction * dur);
               } else if (hit.target == TuiTarget::Volume) {
                 player->set_volume(hit.fraction);
+              } else if (hit.target == TuiTarget::TabPlaylist) {
+                switch_tab(false);
+              } else if (hit.target == TuiTarget::TabFavorites) {
+                switch_tab(true);
               } else if (hit.target == TuiTarget::PlaylistRow) {
-                if (!view_stack.empty() &&
-                    hit.row < view_stack.back().entries.size()) {
+                auto& st = active_stack();
+                if (!st.empty() && hit.row < st.back().entries.size()) {
                   tui.set_selected(hit.row);
-                  view_stack.back().selected = hit.row;
+                  st.back().selected = hit.row;
                   auto now = std::chrono::steady_clock::now();
                   if (hit.row == last_click_row &&
                       now - last_click_time < std::chrono::milliseconds(500)) {
@@ -503,6 +749,7 @@ int run_app(const Options& opts) {
                   }
                 }
               } else if (hit.target == TuiTarget::Footer) {
+                ensure_modal_pause();
                 tui.toggle_help();
               }
             }
@@ -572,6 +819,9 @@ void print_usage(FILE* out) {
           "  + / -               volume up/down\n"
           "  n / p               next/previous track\n"
           "  r                   repeat current track\n"
+          "  tab                 switch playlist / favorites tab\n"
+          "  F                   favorite selected or playing track\n"
+          "  c                   create a favorite list (Favorites tab)\n"
           "  ?                   show/hide key help\n"
           "  q                   quit\n"
           "\n"

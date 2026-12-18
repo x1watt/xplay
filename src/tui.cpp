@@ -1,6 +1,7 @@
 #include "tui.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,15 +29,11 @@ const int kMaxEqRows = 5;
 std::string format_time(double seconds) {
   if (seconds < 0.0) seconds = 0.0;
   long total = (long)seconds;
-  long h = total / 3600;
-  long m = (total % 3600) / 60;
+  long m = total / 60;
   long s = total % 60;
   char buf[32];
-  if (h > 0) {
-    snprintf(buf, sizeof(buf), "%ld:%02ld:%02ld", h, m, s);
-  } else {
-    snprintf(buf, sizeof(buf), "%02ld:%02ld", m, s);
-  }
+  if (m >= 100) snprintf(buf, sizeof(buf), "%ld:%02ld", m, s);
+  else snprintf(buf, sizeof(buf), "%02ld:%02ld", m, s);
   return buf;
 }
 
@@ -174,6 +171,32 @@ Key map_char(int c) {
       return Key::RepeatToggle;
     case '?':
       return Key::HelpToggle;
+    case '\t':
+      return Key::SwitchTab;
+    case 'f':
+    case 'F':
+      return Key::Favorite;
+    case 'c':
+    case 'C':
+      return Key::NewList;
+    case '1':
+      return Key::Digit1;
+    case '2':
+      return Key::Digit2;
+    case '3':
+      return Key::Digit3;
+    case '4':
+      return Key::Digit4;
+    case '5':
+      return Key::Digit5;
+    case '6':
+      return Key::Digit6;
+    case '7':
+      return Key::Digit7;
+    case '8':
+      return Key::Digit8;
+    case '9':
+      return Key::Digit9;
     default:
       return Key::None;
   }
@@ -200,6 +223,24 @@ struct Tui::Impl {
   std::string playing_path;
   std::string error;
   bool help_visible = false;
+  std::string notice;
+  int active_tab = 0;
+  bool picker_open = false;
+  std::string picker_track_label;
+  std::vector<std::string> picker_lists;
+  bool prompt_open = false;
+  std::string prompt_title;
+  std::string prompt_text;
+  bool force_redraw = true;
+  char pending_char = 0;
+  bool char_valid = false;
+  int tab_row = -1;
+  int tab_playlist_x0 = 0;
+  int tab_playlist_w = 0;
+  int tab_favorites_x0 = 0;
+  int tab_favorites_w = 0;
+  std::chrono::steady_clock::time_point marquee_start =
+      std::chrono::steady_clock::now();
   std::vector<float> levels;
   std::vector<float> peaks;
   std::string input_buf;
@@ -307,8 +348,15 @@ Key Tui::poll_key(int timeout_ms) {
           if (vk == VK_RIGHT) return Key::SeekForward;
           if (vk == VK_RETURN) return Key::PlaySelected;
           if (vk == VK_BACK) return Key::Back;
+          if (vk == VK_ESCAPE) return Key::Cancel;
+          if (vk == VK_TAB) return Key::SwitchTab;
           WCHAR ch = rec.Event.KeyEvent.uChar.UnicodeChar;
           if (ch != 0) {
+            if (impl_->prompt_open && ch >= 0x20 && ch != 0x7F) {
+              impl_->pending_char = (char)ch;
+              impl_->char_valid = true;
+              return Key::TextInput;
+            }
             Key k = map_char((int)ch);
             if (k != Key::None) return k;
           }
@@ -342,7 +390,7 @@ Key Tui::poll_key(int timeout_ms) {
         if (b.size() < 2) return Key::None;
         if (b[1] != '[' && b[1] != 'O') {
           b.erase(0, 1);
-          continue;
+          return Key::Cancel;
         }
         if (b.size() < 3) return Key::None;
         if (b[1] == '[' && b[2] == '<') {
@@ -371,11 +419,17 @@ Key Tui::poll_key(int timeout_ms) {
         if (code == 'B') return Key::SelectDown;
         if (code == 'C') return Key::SeekForward;
         if (code == 'D') return Key::SeekBack;
+        if (code == 'Z') return Key::SwitchTab;
         continue;
       }
-      char ch = b[0];
+      unsigned char ch = (unsigned char)b[0];
       b.erase(0, 1);
-      Key k = map_char((unsigned char)ch);
+      if (impl_->prompt_open && ch >= 0x20 && ch != 0x7F) {
+        impl_->pending_char = (char)ch;
+        impl_->char_valid = true;
+        return Key::TextInput;
+      }
+      Key k = map_char(ch);
       if (k != Key::None) return k;
     }
   };
@@ -386,7 +440,13 @@ Key Tui::poll_key(int timeout_ms) {
     pfd.fd = STDIN_FILENO;
     pfd.events = POLLIN;
     int r = poll(&pfd, 1, timeout_ms);
-    if (r <= 0 || !(pfd.revents & POLLIN)) return Key::None;
+    if (r <= 0 || !(pfd.revents & POLLIN)) {
+      if (r == 0 && impl_->input_buf == "\x1b") {
+        impl_->input_buf.clear();
+        return Key::Cancel;
+      }
+      return Key::None;
+    }
     unsigned char buf[128];
     ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
     if (n <= 0) return Key::None;
@@ -410,6 +470,7 @@ void Tui::set_view(const std::vector<TuiEntry>& entries) {
     impl_->selected = impl_->entries.size() - 1;
     impl_->scroll_top = 0;
   }
+  impl_->marquee_start = std::chrono::steady_clock::now();
 }
 
 void Tui::update_track_label(const std::string& path, const std::string& label) {
@@ -417,6 +478,7 @@ void Tui::update_track_label(const std::string& path, const std::string& label) 
   for (TuiEntry& e : impl_->entries) {
     if (!e.is_dir && e.path == path) {
       e.label = clean;
+      impl_->marquee_start = std::chrono::steady_clock::now();
       return;
     }
   }
@@ -431,6 +493,7 @@ void Tui::set_selected(size_t index) {
   }
   if (index >= impl_->entries.size()) index = impl_->entries.size() - 1;
   impl_->selected = index;
+  impl_->marquee_start = std::chrono::steady_clock::now();
 }
 
 void Tui::select_relative(int delta) {
@@ -439,6 +502,7 @@ void Tui::select_relative(int delta) {
   if (s < 0) s = 0;
   if (s >= (long)impl_->entries.size()) s = (long)impl_->entries.size() - 1;
   impl_->selected = (size_t)s;
+  impl_->marquee_start = std::chrono::steady_clock::now();
 }
 
 void Tui::set_playing_path(const std::string& path) {
@@ -451,11 +515,87 @@ void Tui::clear_playing() {
   impl_->playing_path.clear();
 }
 
-void Tui::set_error(const std::string& msg) { impl_->error = sanitize_label(msg); }
+void Tui::set_error(const std::string& msg) {
+  if (msg.empty()) {
+    impl_->error.clear();
+    impl_->notice.clear();
+  } else {
+    impl_->error = sanitize_label(msg);
+    impl_->notice.clear();
+  }
+  impl_->force_redraw = true;
+}
 
-void Tui::toggle_help() { impl_->help_visible = !impl_->help_visible; }
+void Tui::set_notice(const std::string& msg) {
+  impl_->notice = sanitize_label(msg);
+  impl_->error.clear();
+  impl_->force_redraw = true;
+}
+
+void Tui::set_active_tab(int tab) {
+  impl_->active_tab = tab;
+  impl_->force_redraw = true;
+}
+
+int Tui::active_tab() const { return impl_->active_tab; }
+
+void Tui::toggle_help() {
+  impl_->help_visible = !impl_->help_visible;
+  impl_->force_redraw = true;
+}
 
 bool Tui::help_visible() const { return impl_->help_visible; }
+
+void Tui::open_favorite_picker(const std::string& track_label,
+                               const std::vector<std::string>& list_names) {
+  impl_->picker_open = true;
+  impl_->picker_track_label = sanitize_label(track_label);
+  impl_->picker_lists = list_names;
+  impl_->force_redraw = true;
+}
+
+void Tui::close_favorite_picker() {
+  impl_->picker_open = false;
+  impl_->force_redraw = true;
+}
+
+bool Tui::favorite_picker_open() const { return impl_->picker_open; }
+
+void Tui::open_input_prompt(const std::string& title) {
+  impl_->prompt_open = true;
+  impl_->prompt_title = sanitize_label(title);
+  impl_->prompt_text.clear();
+  impl_->force_redraw = true;
+}
+
+void Tui::close_input_prompt() {
+  impl_->prompt_open = false;
+  impl_->force_redraw = true;
+}
+
+bool Tui::input_prompt_open() const { return impl_->prompt_open; }
+
+const std::string& Tui::input_prompt_text() const { return impl_->prompt_text; }
+
+void Tui::input_prompt_append(char c) {
+  if (!impl_->prompt_open) return;
+  if (impl_->prompt_text.size() >= 64) return;
+  impl_->prompt_text.push_back(c);
+  impl_->force_redraw = true;
+}
+
+void Tui::input_prompt_backspace() {
+  if (!impl_->prompt_open || impl_->prompt_text.empty()) return;
+  impl_->prompt_text.pop_back();
+  impl_->force_redraw = true;
+}
+
+bool Tui::take_text_char(char& c) {
+  if (!impl_->char_valid) return false;
+  c = impl_->pending_char;
+  impl_->char_valid = false;
+  return true;
+}
 
 bool Tui::take_click(TuiClick& click) {
   if (!impl_->click_valid) return false;
@@ -468,6 +608,17 @@ TuiHit Tui::hit_test(int x, int y) const {
   TuiHit hit;
   const Impl& im = *impl_;
   if (x < 0 || y < 0 || x >= im.layout_cols || y >= im.layout_rows) return hit;
+  if (im.tab_row >= 0 && y == im.tab_row) {
+    if (x >= im.tab_playlist_x0 && x < im.tab_playlist_x0 + im.tab_playlist_w) {
+      hit.target = TuiTarget::TabPlaylist;
+      return hit;
+    }
+    if (x >= im.tab_favorites_x0 && x < im.tab_favorites_x0 + im.tab_favorites_w) {
+      hit.target = TuiTarget::TabFavorites;
+      return hit;
+    }
+    return hit;
+  }
   if (y == im.layout_control_row) {
     if (x >= im.btn_prev_x0 && x < im.btn_prev_x0 + im.btn_prev_w) {
       hit.target = TuiTarget::Prev;
@@ -531,6 +682,13 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   if (cols < 10) cols = 10;
   if (rows < 4) return;
 
+  bool modal = impl_->help_visible || impl_->picker_open || impl_->prompt_open;
+  if (modal && !impl_->force_redraw && cols == impl_->layout_cols &&
+      rows == impl_->layout_rows) {
+    return;
+  }
+  impl_->force_redraw = false;
+
   impl_->layout_cols = cols;
   impl_->layout_rows = rows;
   impl_->layout_control_row = -1;
@@ -538,6 +696,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   impl_->layout_list_start = -1;
   impl_->layout_list_rows = 0;
   impl_->layout_help_row = -1;
+  impl_->tab_row = -1;
 
   const bool color = impl_->color;
   std::string frame;
@@ -572,6 +731,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   }
   impl_->layout_control_row = eq_rows + 1;
   impl_->layout_progress_row = eq_rows + 3;
+  impl_->tab_row = eq_rows + 5;
   impl_->layout_list_start = eq_rows + 6;
   impl_->layout_list_rows = list_rows;
   impl_->layout_help_row = rows - 1;
@@ -600,21 +760,23 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     }
   }
 
-  if (impl_->levels.size() != (size_t)cols) {
-    impl_->levels.assign((size_t)cols, 0.0f);
-    impl_->peaks.assign((size_t)cols, 0.0f);
+  const int band_gap = cols >= 24 ? 1 : 0;
+  const int band_cols = band_gap ? (cols + 1) / 2 : cols;
+  if (impl_->levels.size() != (size_t)band_cols) {
+    impl_->levels.assign((size_t)band_cols, 0.0f);
+    impl_->peaks.assign((size_t)band_cols, 0.0f);
   }
   const double fmin = 30.0;
   double fmax = (double)sample_rate * 0.5;
   if (fmax > 16000.0) fmax = 16000.0;
   if (fmax < fmin * 2.0) fmax = fmin * 2.0;
   const double ratio = fmax / fmin;
-  const float inv_log = 1.0f / log10f(1.0f + 60.0f);
-  for (int c = 0; c < cols; ++c) {
+  const float inv_log = 1.0f / log10f(1.0f + 80.0f);
+  for (int c = 0; c < band_cols; ++c) {
     float target = 0.0f;
     if (!silence) {
-      double f_lo = fmin * pow(ratio, (double)c / (double)cols);
-      double f_hi = fmin * pow(ratio, (double)(c + 1) / (double)cols);
+      double f_lo = fmin * pow(ratio, (double)c / (double)band_cols);
+      double f_hi = fmin * pow(ratio, (double)(c + 1) / (double)band_cols);
       int b_lo = (int)floor(f_lo * (double)n / (double)sample_rate);
       int b_hi = (int)ceil(f_hi * (double)n / (double)sample_rate);
       if (b_lo < 1) b_lo = 1;
@@ -625,9 +787,10 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
         if (mags[(size_t)b] > mag) mag = mags[(size_t)b];
       }
       float norm = 4.0f * mag / (float)n;
-      target = log10f(1.0f + 60.0f * norm) * inv_log;
-      if (target < 0.0f) target = 0.0f;
-      if (target > 1.0f) target = 1.0f;
+      float raw = log10f(1.0f + 80.0f * norm) * inv_log;
+      if (raw < 0.0f) raw = 0.0f;
+      if (raw > 1.0f) raw = 1.0f;
+      target = powf(raw, 0.65f);
     }
     float level = impl_->levels[(size_t)c];
     if (target > level) level = target;
@@ -640,9 +803,9 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     impl_->peaks[(size_t)c] = peak;
   }
 
-  std::vector<int> bar_h((size_t)cols, 0);
-  std::vector<int> peak_h((size_t)cols, 0);
-  for (int c = 0; c < cols; ++c) {
+  std::vector<int> bar_h((size_t)band_cols, 0);
+  std::vector<int> peak_h((size_t)band_cols, 0);
+  for (int c = 0; c < band_cols; ++c) {
     int h = (int)lround((double)impl_->levels[(size_t)c] * (double)eq_rows);
     if (h < 0) h = 0;
     if (h > eq_rows) h = eq_rows;
@@ -664,14 +827,17 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     }
     begin_line();
     frame += color_seq;
-    for (int c = 0; c < cols; ++c) {
+    for (int c = 0; c < band_cols; ++c) {
       int bh = bar_h[(size_t)c];
       int ph = peak_h[(size_t)c];
       char ch = ' ';
       if (y < bh) ch = '#';
       else if (ph > bh && y == ph - 1) ch = '*';
       frame.push_back(ch);
+      if (band_gap && c + 1 < band_cols) frame.push_back(' ');
     }
+    int written = band_cols + (band_gap ? band_cols - 1 : 0);
+    if (written < cols) frame.append((size_t)(cols - written), ' ');
     if (color) frame += "\x1b[0m";
     end_line();
   }
@@ -800,11 +966,20 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   end_line();
 
   {
-    std::string sep = "---- playlist ----";
-    if ((int)sep.size() > cols) sep.resize((size_t)cols);
+    const std::string tab0 = " playlist ";
+    const std::string tab1 = " favorites ";
+    impl_->tab_playlist_x0 = 0;
+    impl_->tab_playlist_w = (int)tab0.size();
+    impl_->tab_favorites_x0 = (int)tab0.size() + 1;
+    impl_->tab_favorites_w = (int)tab1.size();
+    bool a0 = impl_->active_tab == 0;
     begin_line();
-    if (color) frame += "\x1b[36m";
-    frame += sep;
+    if (color) frame += a0 ? "\x1b[1;7m" : "\x1b[2m";
+    frame += tab0;
+    if (color) frame += "\x1b[0m";
+    frame += " ";
+    if (color) frame += !a0 ? "\x1b[1;7m" : "\x1b[2m";
+    frame += tab1;
     if (color) frame += "\x1b[0m";
     end_line();
   }
@@ -833,10 +1008,26 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       is_dir = e.is_dir;
       std::string dur_str = e.is_dir ? std::string() : format_duration_short(e.duration);
       std::string row_label = e.label + (e.is_dir ? "/" : "");
-      char prefix[96];
-      snprintf(prefix, sizeof(prefix), "%6s %c%3zu ", dur_str.c_str(),
+      char prefix_buf[96];
+      snprintf(prefix_buf, sizeof(prefix_buf), "%6s %c%3zu ", dur_str.c_str(),
                is_playing ? '>' : ' ', idx + 1);
-      text = std::string(prefix) + row_label;
+      std::string prefix = prefix_buf;
+      int title_area = cols - (int)prefix.size();
+      if (title_area < 1) title_area = 1;
+      if (is_selected && (int)row_label.size() > title_area) {
+        auto now = std::chrono::steady_clock::now();
+        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           now - impl_->marquee_start)
+                           .count();
+        if (ms < 0) ms = 0;
+        size_t max_off = row_label.size() - (size_t)title_area;
+        size_t step = ms < 600 ? 0 : (size_t)((ms - 600) / 120);
+        size_t cycle = max_off * 2;
+        size_t off = cycle > 0 ? step % cycle : 0;
+        if (off > max_off) off = cycle - off;
+        row_label = row_label.substr(off, (size_t)title_area);
+      }
+      text = prefix + row_label;
       if ((int)text.size() > cols) text.resize((size_t)cols);
       if ((int)text.size() < cols) text.append((size_t)(cols - (int)text.size()), ' ');
     } else if (r == 0 && count == 0) {
@@ -867,34 +1058,67 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   {
     std::string line;
     bool err = !impl_->error.empty();
+    bool notice = !err && !impl_->notice.empty();
     if (err) {
       line = " ERROR: " + impl_->error;
+    } else if (notice) {
+      line = " " + impl_->notice;
     } else {
       line = "? for keys";
     }
     if ((int)line.size() > cols) line.resize((size_t)cols);
     begin_line();
-    if (color) frame += err ? "\x1b[31m" : "\x1b[2m";
+    if (color) frame += err ? "\x1b[31m" : (notice ? "\x1b[32m" : "\x1b[2m");
     frame += line;
     if (color) frame += "\x1b[0m";
     end_line();
   }
 
-  if (impl_->help_visible) {
-    std::vector<std::string> contents = {
-        "Up/Down or k/j   move selection",
-        "Enter            open folder / play track",
-        "Backspace or h   go up a folder",
-        "Space            pause / resume",
-        "Left / Right     seek 5 seconds",
-        "+ / -            volume up / down",
-        "n / p            next / previous track",
-        "r                repeat current song",
-        "?                toggle this help",
-        "q                quit",
-        "Mouse            click buttons and bars",
-        "                 double-click a playlist row",
-        "                 click footer for keys"};
+  if (impl_->help_visible || impl_->picker_open || impl_->prompt_open) {
+    std::vector<std::string> contents;
+    if (impl_->prompt_open) {
+      contents.push_back(impl_->prompt_title.empty() ? std::string("New favorite list")
+                                                     : impl_->prompt_title);
+      contents.push_back("");
+      contents.push_back("Name: " + impl_->prompt_text + "_");
+      contents.push_back("");
+      contents.push_back("Enter: create   Esc: cancel");
+    } else if (impl_->picker_open) {
+      contents.push_back("Favorite: " + impl_->picker_track_label);
+      contents.push_back("");
+      if (impl_->picker_lists.empty()) {
+        contents.push_back("No favorite lists yet.");
+        contents.push_back("Switch to Favorites tab and press c to create one.");
+      } else {
+        for (size_t i = 0; i < impl_->picker_lists.size(); ++i) {
+          contents.push_back("  " + std::to_string(i + 1) + ". " + impl_->picker_lists[i]);
+        }
+      }
+      contents.push_back("");
+      contents.push_back("Press 1-9 to add   Esc to cancel");
+    } else {
+      contents = {
+          "Up/Down or k/j   move selection",
+          "Enter            open folder / play track",
+          "Backspace or h   go up a folder",
+          "Tab              switch playlist / favorites",
+          "Space            pause / resume",
+          "Left / Right     seek 5 seconds",
+          "+ / -            volume up / down",
+          "n / p            next / previous track",
+          "r                repeat current song",
+          "F                favorite selected/playing track",
+          "c                create favorite list (Favorites tab)",
+          "?                toggle this help",
+          "q                quit",
+          "Mouse            click buttons, bars, tabs and rows",
+          "                 double-click a row to open/play"};
+    }
+    int max_inner = cols - 6;
+    if (max_inner < 10) max_inner = 10;
+    for (std::string& line : contents) {
+      if ((int)line.size() > max_inner) line.resize((size_t)max_inner);
+    }
     size_t inner = 0;
     for (const std::string& c : contents) inner = std::max(inner, c.size());
     int box_w = (int)inner + 4;

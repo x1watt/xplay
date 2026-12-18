@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "decoder.h"
+#include "favorites.h"
 #include "playlist.h"
 #include "state.h"
 
@@ -293,6 +294,60 @@ bool test_state_store() {
   return true;
 }
 
+bool test_favorites_store() {
+  namespace fs = std::filesystem;
+  std::string path =
+      (fs::temp_directory_path() /
+       ("xplay_favorites_test_" +
+        std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count()) +
+        ".fav"))
+          .string();
+  std::string err;
+  {
+    FavoritesStore s(path);
+    for (int i = 1; i <= 9; ++i) {
+      if (!s.add_list("List" + std::to_string(i), err)) {
+        fprintf(stderr, "FAIL favorites add list %d: %s\n", i, err.c_str());
+        fs::remove(path);
+        return false;
+      }
+    }
+    if (s.add_list("List10", err) || err.find("9") == std::string::npos) {
+      fprintf(stderr, "FAIL favorites max 9 lists not enforced: %s\n", err.c_str());
+      fs::remove(path);
+      return false;
+    }
+    if (s.add_list("list1", err)) {
+      fprintf(stderr, "FAIL favorites duplicate list accepted\n");
+      fs::remove(path);
+      return false;
+    }
+    if (!s.add_item(0, "/music/a.mp3", "Track A", err)) {
+      fprintf(stderr, "FAIL favorites add item: %s\n", err.c_str());
+      fs::remove(path);
+      return false;
+    }
+    if (s.add_item(0, "/music/a.mp3", "Track A", err)) {
+      fprintf(stderr, "FAIL favorites duplicate item accepted\n");
+      fs::remove(path);
+      return false;
+    }
+  }
+  FavoritesStore loaded(path);
+  loaded.load();
+  if (loaded.lists().size() != 9 || loaded.lists()[0].name != "List1" ||
+      loaded.lists()[0].items.size() != 1 ||
+      loaded.lists()[0].items[0].path != "/music/a.mp3" ||
+      loaded.lists()[0].items[0].label != "Track A") {
+    fprintf(stderr, "FAIL favorites reload mismatch\n");
+    fs::remove(path);
+    return false;
+  }
+  fs::remove(path);
+  printf("ok favorites store lists/items/max 9/reload\n");
+  return true;
+}
+
 bool test_aac_error() {
   const char* files[] = {"test_aac.m4a", "test_aac.mp4"};
   for (const char* f : files) {
@@ -322,5 +377,6 @@ int main() {
   if (!test_recursive_directory()) ok = false;
   if (!test_directory_view()) ok = false;
   if (!test_state_store()) ok = false;
+  if (!test_favorites_store()) ok = false;
   return ok ? 0 : 1;
 }

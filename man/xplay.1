@@ -8,8 +8,9 @@ xplay \- command line music player for MP3, FLAC, WAV, Ogg, Opus and WebM/MKA au
 .SH DESCRIPTION
 .B xplay
 plays audio files and audio tracks found in WebM, MKA and MKV files.
-In a terminal it opens a full-screen TUI with a compact equalizer
-visualizer (at most five lines) at the top, followed by a Winamp-style
+In a terminal it opens a full-screen TUI with a compact classical
+equalizer (at most five lines, vertical bars growing from the bottom
+up with peak markers) at the top, followed by a Winamp-style
 control panel above the playlist: transport buttons, elapsed/total
 time, volume bar, a seek/progress bar, and pause and repeat
 indicators, separated by blank spacer lines.  Below that is a
@@ -74,7 +75,10 @@ Move the playlist selection.
 Enter the selected folder, or play the selected audio file.
 .TP
 .B backspace (or h)
-Go up to the parent folder in the browser.
+Go up to the parent folder in the browser or favorite list.
+.TP
+.B tab
+Switch between the Playlist and Favorites tabs.
 .TP
 .B space
 Pause or resume playback.
@@ -98,8 +102,22 @@ Go back to the previous track.
 Toggle repeat-one mode for the current track.  While active, the track
 restarts from the beginning when it finishes until r is pressed again.
 .TP
+.B F
+Favorite the selected track (or the currently playing track if a
+folder is selected).  A picker lists the favorite lists and accepts
+keys 1 to 9 to choose one; Esc cancels.
+.TP
+.B c
+On the Favorites tab, create a new favorite list.  A prompt asks for
+the list name; Enter confirms and Esc cancels.  At most 9 lists are
+allowed.
+.TP
 .B ?
-Show or hide the key reference overlay.
+Show or hide the key reference overlay.  While it is open playback is
+paused and the screen is not redrawn, avoiding flicker.
+.TP
+.B esc
+Close a prompt, picker or overlay, or cancel an operation.
 .TP
 .B q
 Quit.
@@ -107,9 +125,10 @@ Quit.
 Mouse reporting is enabled in the TUI.  Clicking the previous, play/pause
 and next buttons in the control panel performs those actions.  Clicking
 the progress bar seeks to that position, and clicking the volume bar
-sets the volume.  Clicking a playlist row selects it; double-clicking a
-folder row opens the folder and double-clicking a file row plays it.
-Clicking the bottom footer toggles the key reference overlay.
+sets the volume.  Clicking the playlist and favorites tabs switches
+them.  Clicking a playlist row selects it; double-clicking a folder or
+list row opens it and double-clicking a file row plays it.  Clicking
+the bottom footer toggles the key reference overlay.
 .SH EXAMPLES
 .TP
 .B xplay album/
@@ -133,6 +152,9 @@ On macOS it is
 .IR ~/Library/Application\ Support/xplay/state ;
 on Windows
 .I %LOCALAPPDATA%\\xplay\\state .
+The sibling file
+.I favorites
+in the same directory stores favorite lists and their tracks.
 The environment variable
 .B XPLAY_STATE_DIR
 overrides the directory.

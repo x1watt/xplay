@@ -21,7 +21,21 @@ enum class Key {
   Back,
   RepeatToggle,
   HelpToggle,
-  MouseClick
+  MouseClick,
+  Cancel,
+  SwitchTab,
+  Favorite,
+  NewList,
+  Digit1,
+  Digit2,
+  Digit3,
+  Digit4,
+  Digit5,
+  Digit6,
+  Digit7,
+  Digit8,
+  Digit9,
+  TextInput
 };
 
 struct TuiStatus {
@@ -56,7 +70,9 @@ enum class TuiTarget {
   Progress,
   Volume,
   PlaylistRow,
-  Footer
+  Footer,
+  TabPlaylist,
+  TabFavorites
 };
 
 struct TuiHit {
@@ -85,9 +101,27 @@ class Tui {
   void set_playing_path(const std::string& path);
   void clear_playing();
   void set_error(const std::string& msg);
+  void set_notice(const std::string& msg);
+
+  void set_active_tab(int tab);
+  int active_tab() const;
 
   void toggle_help();
   bool help_visible() const;
+
+  void open_favorite_picker(const std::string& track_label,
+                            const std::vector<std::string>& list_names);
+  void close_favorite_picker();
+  bool favorite_picker_open() const;
+
+  void open_input_prompt(const std::string& title);
+  void close_input_prompt();
+  bool input_prompt_open() const;
+  const std::string& input_prompt_text() const;
+  void input_prompt_append(char c);
+  void input_prompt_backspace();
+  bool take_text_char(char& c);
+
   bool take_click(TuiClick& click);
   TuiHit hit_test(int x, int y) const;
 
