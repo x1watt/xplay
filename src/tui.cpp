@@ -197,6 +197,12 @@ Key map_char(int c) {
       return Key::Digit8;
     case '9':
       return Key::Digit9;
+    case '<':
+    case ',':
+      return Key::SeekBack;
+    case '>':
+    case '.':
+      return Key::SeekForward;
     default:
       return Key::None;
   }
@@ -381,8 +387,7 @@ Key Tui::poll_key(int timeout_ms) {
           WORD vk = rec.Event.KeyEvent.wVirtualKeyCode;
           if (vk == VK_UP) return Key::SelectUp;
           if (vk == VK_DOWN) return Key::SelectDown;
-          if (vk == VK_LEFT) return Key::SeekBack;
-          if (vk == VK_RIGHT) return Key::SeekForward;
+          if (vk == VK_LEFT || vk == VK_RIGHT) return Key::SwitchTab;
           if (vk == VK_RETURN) return Key::PlaySelected;
           if (vk == VK_BACK) return Key::Back;
           if (vk == VK_ESCAPE) return Key::Cancel;
@@ -454,9 +459,7 @@ Key Tui::poll_key(int timeout_ms) {
         b.erase(0, 3);
         if (code == 'A') return Key::SelectUp;
         if (code == 'B') return Key::SelectDown;
-        if (code == 'C') return Key::SeekForward;
-        if (code == 'D') return Key::SeekBack;
-        if (code == 'Z') return Key::SwitchTab;
+        if (code == 'C' || code == 'D' || code == 'Z') return Key::SwitchTab;
         continue;
       }
       unsigned char ch = (unsigned char)b[0];
@@ -1059,8 +1062,8 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       if (e.is_dir && e.label != "..") row_label += "/";
       if (e.unreadable) row_label += " [unreadable]";
       char prefix_buf[96];
-      snprintf(prefix_buf, sizeof(prefix_buf), "%8s %c%3zu ", dur_str.c_str(),
-               is_playing ? '>' : ' ', idx + 1);
+      snprintf(prefix_buf, sizeof(prefix_buf), "%8s %c ", dur_str.c_str(),
+               is_playing ? '>' : ' ');
       std::string prefix = prefix_buf;
       int title_area = cols - (int)prefix.size();
       if (title_area < 1) title_area = 1;
@@ -1158,8 +1161,9 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
           "Enter            open folder, play/pause track",
           "Backspace or h   go up a folder",
           "Tab              switch playlist / favorites",
+          "< / > or , / .   seek 5 seconds",
           "Space            pause / resume",
-          "Left / Right     seek 5 seconds",
+          "Left / Right     switch playlist / favorites",
           "+ / -            volume up / down",
           "n / p            next / previous track",
           "r                repeat current song",

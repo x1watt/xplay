@@ -566,7 +566,11 @@ int run_app(const Options& opts) {
           tui.set_view(st.back().entries);
           tui.set_selected(st.back().selected);
         }
-        tui.set_error("");
+        if (fav && fav_view_stack.size() == 1 && favorites.lists().empty()) {
+          tui.set_notice("Press c to create a favorite list");
+        } else {
+          tui.set_error("");
+        }
       };
       auto activate_entry = [&](const TuiEntry& e) -> bool {
         if (e.is_dir && e.path == "..") {
@@ -958,7 +962,8 @@ void print_usage(FILE* out) {
           "  enter               enter folder or play selected track\n"
           "  backspace           go up to parent folder\n"
           "  space               pause/resume\n"
-          "  left / right        seek back/forward 5 seconds\n"
+          "  left / right        switch between playlist and favorites tabs\n"
+          "  < / > (or , / .)    seek back/forward 5 seconds\n"
           "  + / -               volume up/down\n"
           "  n / p               next/previous track\n"
           "  r                   repeat current track\n"
