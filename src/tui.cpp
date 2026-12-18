@@ -1112,20 +1112,22 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (status.paused) flags += " PAUSED";
     if (status.repeat) flags += " REPEAT";
     std::string left_part = time_str + "  " + vol_plain + flags;
-    if ((int)(left_part.size() + 1 + transport.size()) > cols && !flags.empty()) {
+    int gap = 2;
+    if ((int)(left_part.size() + gap + transport.size()) > cols && !flags.empty()) {
       flags.clear();
       left_part = time_str + "  " + vol_plain;
     }
-    int gap = cols - (int)left_part.size() - (int)transport.size();
-    if (gap < 1) gap = 1;
-    int transport_x0 = (int)left_part.size() + gap;
-    impl_->btn_prev_x0 = transport_x0;
+    if ((int)(left_part.size() + gap + transport.size()) > cols) gap = 1;
+    int total_len = (int)left_part.size() + gap + (int)transport.size();
+    int left_pad = cols - total_len;
+    if (left_pad < 0) left_pad = 0;
+    impl_->btn_prev_x0 = left_pad + (int)left_part.size() + gap;
     impl_->btn_prev_w = (int)prev_btn.size();
     impl_->btn_play_x0 = impl_->btn_prev_x0 + impl_->btn_prev_w + 1;
     impl_->btn_play_w = (int)play_btn.size();
     impl_->btn_next_x0 = impl_->btn_play_x0 + impl_->btn_play_w + 1;
     impl_->btn_next_w = (int)next_btn.size();
-    impl_->vol_x0 = (int)time_str.size() + 2 + 5;
+    impl_->vol_x0 = left_pad + (int)time_str.size() + 2 + 5;
     impl_->vol_w = bar_cells;
     auto add = [&](const char* sty, const std::string& text) {
       if (color && sty) frame += sty;
@@ -1133,6 +1135,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     };
     begin_line();
     if (color) frame += "\x1b[40m";
+    if (left_pad > 0) add("\x1b[40;37m", std::string((size_t)left_pad, ' '));
     add("\x1b[40;1;32m", time_str);
     add("\x1b[40;37m", "  ");
     add("\x1b[40;36m", "VOL [");
