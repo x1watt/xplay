@@ -1226,7 +1226,9 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     }
     const char* row_style = nullptr;
     if (is_selected) {
-      row_style = is_unreadable ? "\x1b[7;31m" : "\x1b[7m";
+      if (is_unreadable) row_style = "\x1b[7;31m";
+      else if (is_playing) row_style = is_video_row ? "\x1b[1;7;92m" : "\x1b[1;7;94m";
+      else row_style = "\x1b[7m";
     } else if (is_unreadable) {
       row_style = "\x1b[31m";
     } else if (is_dir) {

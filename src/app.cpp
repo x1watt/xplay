@@ -387,58 +387,6 @@ int run_app(const Options& opts) {
       tui.update_entry_status(key, res.duration, res.unreadable, res.has_video);
     }
   };
-  if (use_tui) {
-    std::vector<TuiEntry> root_entries;
-    std::string rerr;
-    if (!build_root_entries(opts.inputs, root_entries, rerr, prober, duration_cache,
-                            unreadable_cache, video_cache)) {
-      fprintf(stderr, "xplay: %s\n", rerr.c_str());
-      return 1;
-    }
-    view_stack.push_back({root_entries, 0, "", "playlist"});
-    if (opts.inputs.size() == 1) {
-      std::error_code ec;
-      if (fs::is_directory(opts.inputs[0], ec) && !ec) {
-        std::vector<BrowserEntry> sub;
-        std::string lerr;
-        if (list_directory_view(opts.inputs[0], sub, lerr)) {
-          std::vector<TuiEntry> entries = with_parent_entry(
-              make_tui_entries(sub, prober, duration_cache, unreadable_cache, video_cache));
-          size_t sel = entries.size() > 1 ? 1 : 0;
-          std::string dir_title = fs::path(opts.inputs[0]).filename().string();
-          if (dir_title.empty()) dir_title = "playlist";
-          view_stack.push_back({entries, sel, "", dir_title});
-        }
-      }
-    }
-    fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites"});
-    for (const std::string& p : playlist) prober.request(canonical_key(p));
-    tui.begin();
-    guard.tui = &tui;
-    guard.active = true;
-    tui.set_active_tab(0);
-    tui.set_view(view_stack.back().entries);
-    tui.set_selected(view_stack.back().selected);
-    if (!resume_track.empty()) {
-      const auto& entries = view_stack.back().entries;
-      for (size_t j = 0; j < entries.size(); ++j) {
-        if (!entries[j].is_dir && entries[j].path == resume_track) {
-          view_stack.back().selected = j;
-          tui.set_selected(j);
-          break;
-        }
-      }
-    }
-    std::string pl_title = view_stack.empty() || view_stack.back().title.empty()
-                               ? std::string("playlist")
-                               : view_stack.back().title;
-    tui.set_tab_titles(pl_title, "favorites");
-    TuiStatus st;
-    st.count = playlist.size();
-    st.has_track = false;
-    tui.draw(st, nullptr, 0, 48000);
-  }
-
   auto reveal_track_in_playlist = [&](const std::string& key) -> bool {
     if (!use_tui || view_stack.empty()) return false;
     std::vector<ViewState> new_stack;
@@ -539,6 +487,62 @@ int run_app(const Options& opts) {
     tui.set_error("");
     return true;
   };
+
+
+  if (use_tui) {
+    std::vector<TuiEntry> root_entries;
+    std::string rerr;
+    if (!build_root_entries(opts.inputs, root_entries, rerr, prober, duration_cache,
+                            unreadable_cache, video_cache)) {
+      fprintf(stderr, "xplay: %s\n", rerr.c_str());
+      return 1;
+    }
+    view_stack.push_back({root_entries, 0, "", "playlist"});
+    if (opts.inputs.size() == 1) {
+      std::error_code ec;
+      if (fs::is_directory(opts.inputs[0], ec) && !ec) {
+        std::vector<BrowserEntry> sub;
+        std::string lerr;
+        if (list_directory_view(opts.inputs[0], sub, lerr)) {
+          std::vector<TuiEntry> entries = with_parent_entry(
+              make_tui_entries(sub, prober, duration_cache, unreadable_cache, video_cache));
+          size_t sel = entries.size() > 1 ? 1 : 0;
+          std::string dir_title = fs::path(opts.inputs[0]).filename().string();
+          if (dir_title.empty()) dir_title = "playlist";
+          view_stack.push_back({entries, sel, "", dir_title});
+        }
+      }
+    }
+    fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites"});
+    for (const std::string& p : playlist) prober.request(canonical_key(p));
+    tui.begin();
+    guard.tui = &tui;
+    guard.active = true;
+    tui.set_active_tab(0);
+    tui.set_view(view_stack.back().entries);
+    tui.set_selected(view_stack.back().selected);
+    if (!resume_track.empty()) {
+      if (!reveal_track_in_playlist(resume_track)) {
+        const auto& entries = view_stack.back().entries;
+        for (size_t j = 0; j < entries.size(); ++j) {
+          if (!entries[j].is_dir && entries[j].path == resume_track) {
+            view_stack.back().selected = j;
+            tui.set_selected(j);
+            break;
+          }
+        }
+      }
+    }
+    std::string pl_title = view_stack.empty() || view_stack.back().title.empty()
+                               ? std::string("playlist")
+                               : view_stack.back().title;
+    tui.set_tab_titles(pl_title, "favorites");
+    TuiStatus st;
+    st.count = playlist.size();
+    st.has_track = false;
+    tui.draw(st, nullptr, 0, 48000);
+  }
+
 
   size_t played_count = 0;
   int exit_code = 0;
