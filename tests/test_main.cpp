@@ -6,11 +6,13 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "decoder.h"
 #include "favorites.h"
 #include "playlist.h"
+#include "probe.h"
 #include "state.h"
 
 #ifndef FIXTURE_DIR
@@ -348,6 +350,43 @@ bool test_favorites_store() {
   return true;
 }
 
+bool test_async_prober() {
+  AsyncProber prober;
+  std::string good = std::string(FIXTURE_DIR) + "/test.ogg";
+  std::string bad = std::string(FIXTURE_DIR) + "/does_not_exist.ogg";
+  prober.request(good);
+  prober.request(bad);
+  ProbeResult rg;
+  ProbeResult rb;
+  bool got_g = false;
+  bool got_b = false;
+  for (int i = 0; i < 150 && !(got_g && got_b); ++i) {
+    std::vector<std::pair<std::string, ProbeResult>> updates;
+    prober.poll(updates);
+    for (auto& u : updates) {
+      if (u.first == good) {
+        rg = u.second;
+        got_g = true;
+      }
+      if (u.first == bad) {
+        rb = u.second;
+        got_b = true;
+      }
+    }
+    if (!(got_g && got_b)) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  if (!got_g || rg.unreadable || std::fabs(rg.duration - 1.0) > 0.05) {
+    fprintf(stderr, "FAIL async prober good file\n");
+    return false;
+  }
+  if (!got_b || !rb.unreadable) {
+    fprintf(stderr, "FAIL async prober unreadable file\n");
+    return false;
+  }
+  printf("ok async prober durations and unreadable detection\n");
+  return true;
+}
+
 bool test_aac_error() {
   const char* files[] = {"test_aac.m4a", "test_aac.mp4"};
   for (const char* f : files) {
@@ -378,5 +417,6 @@ int main() {
   if (!test_directory_view()) ok = false;
   if (!test_state_store()) ok = false;
   if (!test_favorites_store()) ok = false;
+  if (!test_async_prober()) ok = false;
   return ok ? 0 : 1;
 }

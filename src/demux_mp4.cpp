@@ -15,7 +15,7 @@ struct Box {
 };
 
 bool read_box_header(FILE* fp, uint64_t pos, uint64_t limit, Box& out) {
-  if (pos + 8 > limit) return false;
+  if (pos > limit || limit - pos < 8) return false;
   if (fseek(fp, (long)pos, SEEK_SET) != 0) return false;
   uint8_t hdr[8];
   if (fread(hdr, 1, 8, fp) != 8) return false;
@@ -29,10 +29,11 @@ bool read_box_header(FILE* fp, uint64_t pos, uint64_t limit, Box& out) {
   } else if (size == 0) {
     size = limit - pos;
   }
-  if (size < header || pos + size > limit) return false;
+  if (size < header || size > limit - pos) return false;
   out.type.assign(reinterpret_cast<const char*>(hdr + 4), 4);
   out.data = pos + header;
   out.end = pos + size;
+  if (out.end <= pos) return false;
   return true;
 }
 

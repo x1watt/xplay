@@ -12,12 +12,18 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include "decoder.h"
 #include "favorites.h"
 #include "player.h"
 #include "playlist.h"
+#include "probe.h"
 #include "state.h"
 #include "tui.h"
 #include "util.h"
@@ -27,6 +33,26 @@ namespace {
 namespace fs = std::filesystem;
 
 volatile std::sig_atomic_t g_interrupt = 0;
+
+#if !defined(_WIN32)
+int g_signal_pipe[2] = {-1, -1};
+#endif
+
+void handle_signal(int) {
+  g_interrupt = 1;
+#if !defined(_WIN32)
+  if (g_signal_pipe[1] >= 0) {
+    char b = 1;
+    ssize_t r = write(g_signal_pipe[1], &b, 1);
+    (void)r;
+  }
+#endif
+}
+
+void handle_fatal_signal(int sig) {
+  tui_emergency_restore();
+  _exit(128 + sig);
+}
 
 std::string canonical_key(const std::string& path) {
   std::error_code ec;
@@ -39,41 +65,48 @@ std::string canonical_key(const std::string& path) {
   return p.lexically_normal().string();
 }
 
-double duration_for_path(const std::string& path,
-                         std::unordered_map<std::string, double>& cache) {
-  std::string key = canonical_key(path);
-  auto it = cache.find(key);
-  if (it != cache.end()) return it->second;
-  std::string err;
-  auto dec = open_decoder(key, err);
-  double d = dec ? dec->meta().duration : 0.0;
-  cache[key] = d;
-  return d;
+void fill_entry_probe(const std::string& key, AsyncProber& prober,
+                      const std::unordered_map<std::string, double>& durations,
+                      const std::unordered_set<std::string>& unreadable,
+                      double& out_duration, bool& out_unreadable) {
+  out_unreadable = unreadable.find(key) != unreadable.end();
+  auto it = durations.find(key);
+  if (it != durations.end()) {
+    out_duration = it->second;
+    return;
+  }
+  out_duration = 0.0;
+  prober.request(key);
 }
 
 std::vector<TuiEntry> make_tui_entries(
-    const std::vector<BrowserEntry>& src,
-    std::unordered_map<std::string, double>& cache) {
+    const std::vector<BrowserEntry>& src, AsyncProber& prober,
+    const std::unordered_map<std::string, double>& durations,
+    const std::unordered_set<std::string>& unreadable) {
   std::vector<TuiEntry> out;
   out.reserve(src.size());
   for (const BrowserEntry& e : src) {
     std::string key = canonical_key(e.path);
-    double dur = e.is_dir ? 0.0 : duration_for_path(key, cache);
-    out.push_back({e.label, key, e.is_dir, dur});
+    double dur = 0.0;
+    bool unr = false;
+    if (!e.is_dir) fill_entry_probe(key, prober, durations, unreadable, dur, unr);
+    out.push_back({e.label, key, e.is_dir, dur, unr});
   }
   return out;
 }
 
 bool build_root_entries(const std::vector<std::string>& inputs,
                         std::vector<TuiEntry>& out, std::string& error,
-                        std::unordered_map<std::string, double>& cache) {
+                        AsyncProber& prober,
+                        const std::unordered_map<std::string, double>& durations,
+                        const std::unordered_set<std::string>& unreadable) {
   out.clear();
   for (const std::string& arg : inputs) {
     std::error_code ec;
     if (fs::is_directory(arg, ec) && !ec) {
       std::string name = fs::path(arg).filename().string();
       if (name.empty()) name = arg;
-      out.push_back({name, canonical_key(arg), true, 0.0});
+      out.push_back({name, canonical_key(arg), true, 0.0, false});
     } else {
       std::vector<std::string> files;
       std::string e;
@@ -83,7 +116,10 @@ bool build_root_entries(const std::vector<std::string>& inputs,
       }
       for (const std::string& f : files) {
         std::string key = canonical_key(f);
-        out.push_back({filename_title(f), key, false, duration_for_path(key, cache)});
+        double dur = 0.0;
+        bool unr = false;
+        fill_entry_probe(key, prober, durations, unreadable, dur, unr);
+        out.push_back({filename_title(f), key, false, dur, unr});
       }
     }
   }
@@ -103,13 +139,29 @@ bool is_within_folder(const std::string& track_key, const std::string& folder_ke
   return sep == '/' || sep == '\\';
 }
 
-void handle_signal(int) { g_interrupt = 1; }
-
 std::string display_name(const std::string& path, const TrackMeta& meta) {
   std::string title = meta.title.empty() ? filename_title(path) : meta.title;
   if (!meta.artist.empty()) return meta.artist + " - " + title;
   return title;
 }
+
+#if !defined(_WIN32)
+void start_signal_watchdog() {
+  if (g_signal_pipe[0] >= 0) return;
+  if (pipe(g_signal_pipe) != 0) {
+    g_signal_pipe[0] = g_signal_pipe[1] = -1;
+    return;
+  }
+  std::thread([]() {
+    char b = 0;
+    ssize_t r = read(g_signal_pipe[0], &b, 1);
+    if (r <= 0) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    tui_emergency_restore();
+    _exit(130);
+  }).detach();
+}
+#endif
 
 int run_info(const Options& opts) {
   int rc = 0;
@@ -190,8 +242,19 @@ int run_app(const Options& opts) {
   if (opts.decode_raw) return run_decode_raw(opts);
 
   g_interrupt = 0;
+#if defined(_WIN32)
   std::signal(SIGINT, handle_signal);
   std::signal(SIGTERM, handle_signal);
+#else
+  std::signal(SIGINT, handle_signal);
+  std::signal(SIGTERM, handle_signal);
+  std::signal(SIGHUP, handle_signal);
+  std::signal(SIGSEGV, handle_fatal_signal);
+  std::signal(SIGABRT, handle_fatal_signal);
+  std::signal(SIGBUS, handle_fatal_signal);
+  std::signal(SIGFPE, handle_fatal_signal);
+  start_signal_watchdog();
+#endif
 
   std::vector<std::string> playlist;
   std::string perr;
@@ -206,6 +269,8 @@ int run_app(const Options& opts) {
 
   std::unordered_map<std::string, size_t> path_index;
   std::unordered_map<std::string, double> duration_cache;
+  std::unordered_set<std::string> unreadable_cache;
+  AsyncProber prober;
   for (size_t i = 0; i < playlist.size(); ++i) {
     path_index[canonical_key(playlist[i])] = i;
   }
@@ -222,7 +287,7 @@ int run_app(const Options& opts) {
   auto build_favorites_root_entries = [&]() -> std::vector<TuiEntry> {
     std::vector<TuiEntry> out;
     for (const FavoriteList& l : favorites.lists()) {
-      out.push_back({l.name, l.name, true, 0.0});
+      out.push_back({l.name, l.name, true, 0.0, false});
     }
     return out;
   };
@@ -234,7 +299,10 @@ int run_app(const Options& opts) {
       for (const FavoriteItem& item : l.items) {
         std::string key = canonical_key(item.path);
         std::string label = item.label.empty() ? filename_title(key) : item.label;
-        out.push_back({label, key, false, duration_for_path(key, duration_cache)});
+        double dur = 0.0;
+        bool unr = false;
+        fill_entry_probe(key, prober, duration_cache, unreadable_cache, dur, unr);
+        out.push_back({label, key, false, dur, unr});
       }
       break;
     }
@@ -266,10 +334,29 @@ int run_app(const Options& opts) {
   std::vector<ViewState> view_stack;
   std::vector<ViewState> fav_view_stack;
   bool favorites_tab = false;
+  auto apply_probe_update = [&](const std::string& key, const ProbeResult& res) {
+    duration_cache[key] = res.duration;
+    if (res.unreadable) unreadable_cache.insert(key);
+    else unreadable_cache.erase(key);
+    auto update_stack = [&](std::vector<ViewState>& stack) {
+      for (ViewState& v : stack) {
+        for (TuiEntry& e : v.entries) {
+          if (!e.is_dir && e.path == key) {
+            e.duration = res.duration;
+            e.unreadable = res.unreadable;
+          }
+        }
+      }
+    };
+    update_stack(view_stack);
+    update_stack(fav_view_stack);
+    if (use_tui) tui.update_entry_status(key, res.duration, res.unreadable);
+  };
   if (use_tui) {
     std::vector<TuiEntry> root_entries;
     std::string rerr;
-    if (!build_root_entries(opts.inputs, root_entries, rerr, duration_cache)) {
+    if (!build_root_entries(opts.inputs, root_entries, rerr, prober, duration_cache,
+                            unreadable_cache)) {
       fprintf(stderr, "xplay: %s\n", rerr.c_str());
       return 1;
     }
@@ -280,11 +367,13 @@ int run_app(const Options& opts) {
         std::vector<BrowserEntry> sub;
         std::string lerr;
         if (list_directory_view(opts.inputs[0], sub, lerr)) {
-          view_stack.push_back({make_tui_entries(sub, duration_cache), 0, ""});
+          view_stack.push_back(
+              {make_tui_entries(sub, prober, duration_cache, unreadable_cache), 0, ""});
         }
       }
     }
     fav_view_stack.push_back({build_favorites_root_entries(), 0, ""});
+    for (const std::string& p : playlist) prober.request(canonical_key(p));
     tui.begin();
     guard.tui = &tui;
     guard.active = true;
@@ -311,6 +400,8 @@ int run_app(const Options& opts) {
   int exit_code = 0;
   bool quit = false;
   bool repeat_single = false;
+  bool first_tui_startup = use_tui;
+  bool startup_paused_active = false;
   std::vector<float> viz(2048, 0.0f);
 
   while (!quit && !g_interrupt) {
@@ -325,6 +416,13 @@ int run_app(const Options& opts) {
     std::string err;
     double seek_for_track = pending_seek;
     pending_seek = -1.0;
+    std::string pre_key = canonical_key(path);
+    if (use_tui && unreadable_cache.find(pre_key) != unreadable_cache.end()) {
+      tui.set_error("unreadable: " + path);
+      exit_code = 1;
+      ++idx;
+      continue;
+    }
     auto dec = open_decoder(path, err);
     if (!dec) {
       if (use_tui) {
@@ -352,8 +450,8 @@ int run_app(const Options& opts) {
     played_count++;
     player->set_volume(opts.volume);
     if (seek_for_track >= 0.0) player->request_seek(seek_for_track);
-    std::string track_key = canonical_key(path);
-    duration_cache[track_key] = meta.duration;
+    std::string track_key = pre_key;
+    apply_probe_update(track_key, ProbeResult{meta.duration, false});
     std::string save_folder;
     for (const std::string& fk : folder_keys) {
       if (is_within_folder(track_key, fk)) {
@@ -374,7 +472,16 @@ int run_app(const Options& opts) {
       }
     };
     if (use_tui) {
-      tui.set_error("");
+      if (first_tui_startup) {
+        first_tui_startup = false;
+        startup_paused_active = true;
+        player->set_paused(true);
+        tui.set_error("");
+        tui.set_notice("Press space to play");
+      } else {
+        startup_paused_active = false;
+        tui.set_error("");
+      }
       tui.update_track_label(track_key, name);
       tui.set_playing_path(track_key);
     }
@@ -423,7 +530,7 @@ int run_app(const Options& opts) {
         playlist.push_back(key);
         path_index[key] = new_idx;
         if (duration_cache.find(key) == duration_cache.end()) {
-          duration_cache[key] = duration_for_path(key, duration_cache);
+          prober.request(key);
         }
         return new_idx;
       };
@@ -455,8 +562,8 @@ int run_app(const Options& opts) {
         tui.set_error("");
       };
       auto activate_entry = [&](const TuiEntry& e) -> bool {
-        if (favorites_tab) {
-          if (e.is_dir) {
+        if (e.is_dir) {
+          if (favorites_tab) {
             std::vector<TuiEntry> items = build_favorites_list_entries(e.path);
             size_t sel = tui.selected();
             fav_view_stack.back().selected = sel;
@@ -464,33 +571,32 @@ int run_app(const Options& opts) {
             tui.set_view(fav_view_stack.back().entries);
             tui.set_selected(0);
             tui.set_error("");
-            return false;
-          }
-          std::error_code ec;
-          if (!fs::exists(e.path, ec) || ec) {
-            tui.set_error("file not found: " + e.path);
-            return false;
-          }
-          size_t target = ensure_playlist_index(e.path);
-          if (target != idx) {
-            idx = target;
-            return true;
+          } else {
+            std::vector<BrowserEntry> sub;
+            std::string lerr;
+            if (list_directory_view(e.path, sub, lerr)) {
+              size_t sel = tui.selected();
+              view_stack.back().selected = sel;
+              view_stack.push_back(
+                  {make_tui_entries(sub, prober, duration_cache, unreadable_cache), 0, ""});
+              tui.set_view(view_stack.back().entries);
+              tui.set_selected(0);
+              tui.set_error("");
+            } else {
+              tui.set_error(lerr);
+            }
           }
           return false;
         }
-        if (e.is_dir) {
-          std::vector<BrowserEntry> sub;
-          std::string lerr;
-          if (list_directory_view(e.path, sub, lerr)) {
-            size_t sel = tui.selected();
-            view_stack.back().selected = sel;
-            view_stack.push_back({make_tui_entries(sub, duration_cache), 0, ""});
-            tui.set_view(view_stack.back().entries);
-            tui.set_selected(0);
-            tui.set_error("");
-          } else {
-            tui.set_error(lerr);
-          }
+        std::string key = canonical_key(e.path);
+        ProbeResult pr;
+        if (!prober.lookup(key, pr)) {
+          prober.request(key);
+          tui.set_notice("checking file...");
+          return false;
+        }
+        if (pr.unreadable) {
+          tui.set_error("unreadable: " + e.label);
           return false;
         }
         size_t target = ensure_playlist_index(e.path);
@@ -566,6 +672,9 @@ int run_app(const Options& opts) {
       size_t last_click_row = static_cast<size_t>(-1);
 
       while (!player->finished() && !g_interrupt) {
+        std::vector<std::pair<std::string, ProbeResult>> probe_updates;
+        prober.poll(probe_updates);
+        for (auto& pu : probe_updates) apply_probe_update(pu.first, pu.second);
         Key k = tui.poll_key(60);
         bool modal_handled = false;
         if (tui.input_prompt_open()) {
@@ -639,6 +748,10 @@ int run_app(const Options& opts) {
             quit = true;
             break;
           } else if (k == Key::Pause) {
+            if (startup_paused_active) {
+              startup_paused_active = false;
+              tui.set_error("");
+            }
             player->toggle_pause();
           } else if (k == Key::VolumeUp) {
             player->set_volume(player->volume() + 0.05);
@@ -715,6 +828,10 @@ int run_app(const Options& opts) {
                   break;
                 }
               } else if (hit.target == TuiTarget::PlayPause) {
+                if (startup_paused_active) {
+                  startup_paused_active = false;
+                  tui.set_error("");
+                }
                 player->toggle_pause();
               } else if (hit.target == TuiTarget::Next) {
                 if (request_next()) {

@@ -202,7 +202,36 @@ Key map_char(int c) {
   }
 }
 
+volatile int g_tui_restore_active = 0;
+#if defined(_WIN32)
+HANDLE g_restore_in = nullptr;
+HANDLE g_restore_out = nullptr;
+DWORD g_restore_in_mode = 0;
+DWORD g_restore_out_mode = 0;
+#else
+termios g_restore_termios{};
+bool g_restore_termios_valid = false;
+#endif
+
 }  // namespace
+
+void tui_emergency_restore() {
+  if (!g_tui_restore_active) return;
+  const char leave[] = "\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l";
+#if defined(_WIN32)
+  DWORD written = 0;
+  if (g_restore_out) {
+    WriteFile(g_restore_out, leave, (DWORD)(sizeof(leave) - 1), &written, nullptr);
+  }
+  if (g_restore_in && g_restore_in_mode) SetConsoleMode(g_restore_in, g_restore_in_mode);
+  if (g_restore_out && g_restore_out_mode) SetConsoleMode(g_restore_out, g_restore_out_mode);
+#else
+  ssize_t ignored = write(STDOUT_FILENO, leave, sizeof(leave) - 1);
+  (void)ignored;
+  if (g_restore_termios_valid) tcsetattr(STDIN_FILENO, TCSANOW, &g_restore_termios);
+#endif
+  g_tui_restore_active = 0;
+}
 
 struct Tui::Impl {
   bool interactive = false;
@@ -285,13 +314,17 @@ void Tui::begin() {
 #if defined(_WIN32)
   impl_->h_in = GetStdHandle(STD_INPUT_HANDLE);
   impl_->h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+  g_restore_in = impl_->h_in;
+  g_restore_out = impl_->h_out;
   if (GetConsoleMode(impl_->h_in, &impl_->orig_in_mode)) {
+    g_restore_in_mode = impl_->orig_in_mode;
     DWORD mode = impl_->orig_in_mode;
     mode &= ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_QUICK_EDIT_MODE);
     mode |= ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS;
     SetConsoleMode(impl_->h_in, mode);
   }
   if (GetConsoleMode(impl_->h_out, &impl_->orig_out_mode)) {
+    g_restore_out_mode = impl_->orig_out_mode;
     DWORD mode = impl_->orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
     SetConsoleMode(impl_->h_out, mode);
   }
@@ -301,6 +334,8 @@ void Tui::begin() {
   }
 #else
   if (tcgetattr(STDIN_FILENO, &impl_->orig) == 0) {
+    g_restore_termios = impl_->orig;
+    g_restore_termios_valid = true;
     termios raw = impl_->orig;
     raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
     raw.c_iflag &= ~(tcflag_t)(IXON | ICRNL);
@@ -313,6 +348,7 @@ void Tui::begin() {
   fwrite(enter, 1, strlen(enter), stdout);
   fflush(stdout);
   impl_->started = true;
+  g_tui_restore_active = 1;
 }
 
 void Tui::end() {
@@ -327,6 +363,7 @@ void Tui::end() {
   tcsetattr(STDIN_FILENO, TCSANOW, &impl_->orig);
 #endif
   impl_->started = false;
+  g_tui_restore_active = 0;
 }
 
 Key Tui::poll_key(int timeout_ms) {
@@ -480,6 +517,16 @@ void Tui::update_track_label(const std::string& path, const std::string& label) 
       e.label = clean;
       impl_->marquee_start = std::chrono::steady_clock::now();
       return;
+    }
+  }
+}
+
+void Tui::update_entry_status(const std::string& path, double duration,
+                              bool unreadable) {
+  for (TuiEntry& e : impl_->entries) {
+    if (!e.is_dir && e.path == path) {
+      e.duration = duration;
+      e.unreadable = unreadable;
     }
   }
 }
@@ -1006,10 +1053,12 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       is_selected = (idx == impl_->selected);
       is_playing = impl_->has_playing && !e.is_dir && e.path == impl_->playing_path;
       is_dir = e.is_dir;
-      std::string dur_str = e.is_dir ? std::string() : format_duration_short(e.duration);
+      std::string dur_str = e.is_dir ? std::string("[folder]")
+                                     : format_duration_short(e.duration);
       std::string row_label = e.label + (e.is_dir ? "/" : "");
+      if (e.unreadable) row_label += " [unreadable]";
       char prefix_buf[96];
-      snprintf(prefix_buf, sizeof(prefix_buf), "%6s %c%3zu ", dur_str.c_str(),
+      snprintf(prefix_buf, sizeof(prefix_buf), "%8s %c%3zu ", dur_str.c_str(),
                is_playing ? '>' : ' ', idx + 1);
       std::string prefix = prefix_buf;
       int title_area = cols - (int)prefix.size();
@@ -1036,9 +1085,15 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     } else {
       text.assign((size_t)cols, ' ');
     }
+    bool is_unreadable = false;
+    if (idx < count) is_unreadable = impl_->entries[idx].unreadable;
     begin_line();
     if (is_selected) {
-      if (color) frame += "\x1b[7m";
+      if (color) frame += is_unreadable ? "\x1b[7;31m" : "\x1b[7m";
+      frame += text;
+      if (color) frame += "\x1b[0m";
+    } else if (is_unreadable) {
+      if (color) frame += "\x1b[31m";
       frame += text;
       if (color) frame += "\x1b[0m";
     } else if (is_playing) {

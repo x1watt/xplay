@@ -84,6 +84,7 @@ add_library(xplay_core STATIC
   src/metadata.cpp
   src/playlist.cpp
   src/favorites.cpp
+  src/probe.cpp
   src/state.cpp)
 target_include_directories(xplay_core PUBLIC src)
 target_link_libraries(xplay_core PUBLIC

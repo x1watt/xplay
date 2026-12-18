@@ -19,5 +19,13 @@ int main(int argc, char** argv) {
     printf("xplay 0.1.0\n");
     return 0;
   }
-  return run_app(opts);
+  try {
+    return run_app(opts);
+  } catch (const std::exception& e) {
+    fprintf(stderr, "xplay: %s\n", e.what());
+    return 1;
+  } catch (...) {
+    fprintf(stderr, "xplay: unexpected error\n");
+    return 1;
+  }
 }
