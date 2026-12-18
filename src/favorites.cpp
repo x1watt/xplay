@@ -147,6 +147,10 @@ bool FavoritesStore::add_list(const std::string& raw_name, std::string& error) {
     error = "list name cannot be empty";
     return false;
   }
+  if (name == "." || name == "..") {
+    error = "that list name is reserved";
+    return false;
+  }
   if (name.size() > 64) {
     error = "list name is too long (max 64 characters)";
     return false;

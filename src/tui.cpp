@@ -1055,7 +1055,8 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       is_dir = e.is_dir;
       std::string dur_str = e.is_dir ? std::string("[folder]")
                                      : format_duration_short(e.duration);
-      std::string row_label = e.label + (e.is_dir ? "/" : "");
+      std::string row_label = e.label;
+      if (e.is_dir && e.label != "..") row_label += "/";
       if (e.unreadable) row_label += " [unreadable]";
       char prefix_buf[96];
       snprintf(prefix_buf, sizeof(prefix_buf), "%8s %c%3zu ", dur_str.c_str(),

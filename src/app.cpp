@@ -126,6 +126,11 @@ bool build_root_entries(const std::vector<std::string>& inputs,
   return true;
 }
 
+std::vector<TuiEntry> with_parent_entry(std::vector<TuiEntry> entries) {
+  entries.insert(entries.begin(), TuiEntry{"..", "..", true, 0.0, false});
+  return entries;
+}
+
 struct ViewState {
   std::vector<TuiEntry> entries;
   size_t selected = 0;
@@ -367,8 +372,10 @@ int run_app(const Options& opts) {
         std::vector<BrowserEntry> sub;
         std::string lerr;
         if (list_directory_view(opts.inputs[0], sub, lerr)) {
-          view_stack.push_back(
-              {make_tui_entries(sub, prober, duration_cache, unreadable_cache), 0, ""});
+          std::vector<TuiEntry> entries = with_parent_entry(
+              make_tui_entries(sub, prober, duration_cache, unreadable_cache));
+          size_t sel = entries.size() > 1 ? 1 : 0;
+          view_stack.push_back({entries, sel, ""});
         }
       }
     }
@@ -540,8 +547,8 @@ int run_app(const Options& opts) {
         } else {
           fav_view_stack[0].entries = build_favorites_root_entries();
           for (size_t i = 1; i < fav_view_stack.size(); ++i) {
-            fav_view_stack[i].entries =
-                build_favorites_list_entries(fav_view_stack[i].list_name);
+            fav_view_stack[i].entries = with_parent_entry(
+                build_favorites_list_entries(fav_view_stack[i].list_name));
           }
         }
         if (favorites_tab && !fav_view_stack.empty()) {
@@ -562,25 +569,39 @@ int run_app(const Options& opts) {
         tui.set_error("");
       };
       auto activate_entry = [&](const TuiEntry& e) -> bool {
+        if (e.is_dir && e.path == "..") {
+          auto& st = active_stack();
+          if (st.size() > 1) {
+            st.pop_back();
+            tui.set_view(st.back().entries);
+            tui.set_selected(st.back().selected);
+            tui.set_error("");
+          }
+          return false;
+        }
         if (e.is_dir) {
           if (favorites_tab) {
-            std::vector<TuiEntry> items = build_favorites_list_entries(e.path);
+            std::vector<TuiEntry> items =
+                with_parent_entry(build_favorites_list_entries(e.path));
             size_t sel = tui.selected();
             fav_view_stack.back().selected = sel;
-            fav_view_stack.push_back({items, 0, e.path});
+            size_t new_sel = items.size() > 1 ? 1 : 0;
+            fav_view_stack.push_back({items, new_sel, e.path});
             tui.set_view(fav_view_stack.back().entries);
-            tui.set_selected(0);
+            tui.set_selected(new_sel);
             tui.set_error("");
           } else {
             std::vector<BrowserEntry> sub;
             std::string lerr;
             if (list_directory_view(e.path, sub, lerr)) {
+              std::vector<TuiEntry> entries = with_parent_entry(
+                  make_tui_entries(sub, prober, duration_cache, unreadable_cache));
               size_t sel = tui.selected();
               view_stack.back().selected = sel;
-              view_stack.push_back(
-                  {make_tui_entries(sub, prober, duration_cache, unreadable_cache), 0, ""});
+              size_t new_sel = entries.size() > 1 ? 1 : 0;
+              view_stack.push_back({entries, new_sel, ""});
               tui.set_view(view_stack.back().entries);
-              tui.set_selected(0);
+              tui.set_selected(new_sel);
               tui.set_error("");
             } else {
               tui.set_error(lerr);
