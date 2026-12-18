@@ -1,7 +1,6 @@
 #include "tui.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -274,8 +273,6 @@ struct Tui::Impl {
   int tab_playlist_w = 0;
   int tab_favorites_x0 = 0;
   int tab_favorites_w = 0;
-  std::chrono::steady_clock::time_point marquee_start =
-      std::chrono::steady_clock::now();
   std::vector<float> levels;
   std::vector<float> peaks;
   std::string input_buf;
@@ -510,7 +507,6 @@ void Tui::set_view(const std::vector<TuiEntry>& entries) {
     impl_->selected = impl_->entries.size() - 1;
     impl_->scroll_top = 0;
   }
-  impl_->marquee_start = std::chrono::steady_clock::now();
 }
 
 void Tui::update_track_label(const std::string& path, const std::string& label) {
@@ -518,8 +514,7 @@ void Tui::update_track_label(const std::string& path, const std::string& label) 
   for (TuiEntry& e : impl_->entries) {
     if (!e.is_dir && e.path == path) {
       e.label = clean;
-      impl_->marquee_start = std::chrono::steady_clock::now();
-      return;
+          return;
     }
   }
 }
@@ -543,7 +538,6 @@ void Tui::set_selected(size_t index) {
   }
   if (index >= impl_->entries.size()) index = impl_->entries.size() - 1;
   impl_->selected = index;
-  impl_->marquee_start = std::chrono::steady_clock::now();
 }
 
 void Tui::select_relative(int delta) {
@@ -552,7 +546,6 @@ void Tui::select_relative(int delta) {
   if (s < 0) s = 0;
   if (s >= (long)impl_->entries.size()) s = (long)impl_->entries.size() - 1;
   impl_->selected = (size_t)s;
-  impl_->marquee_start = std::chrono::steady_clock::now();
 }
 
 void Tui::set_playing_path(const std::string& path) {
@@ -1065,21 +1058,6 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
       snprintf(prefix_buf, sizeof(prefix_buf), "%8s %c ", dur_str.c_str(),
                is_playing ? '>' : ' ');
       std::string prefix = prefix_buf;
-      int title_area = cols - (int)prefix.size();
-      if (title_area < 1) title_area = 1;
-      if (is_selected && (int)row_label.size() > title_area) {
-        auto now = std::chrono::steady_clock::now();
-        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                           now - impl_->marquee_start)
-                           .count();
-        if (ms < 0) ms = 0;
-        size_t max_off = row_label.size() - (size_t)title_area;
-        size_t step = ms < 600 ? 0 : (size_t)((ms - 600) / 120);
-        size_t cycle = max_off * 2;
-        size_t off = cycle > 0 ? step % cycle : 0;
-        if (off > max_off) off = cycle - off;
-        row_label = row_label.substr(off, (size_t)title_area);
-      }
       text = prefix + row_label;
       if ((int)text.size() > cols) text.resize((size_t)cols);
       if ((int)text.size() < cols) text.append((size_t)(cols - (int)text.size()), ' ');
