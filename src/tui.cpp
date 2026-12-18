@@ -172,6 +172,8 @@ Key map_char(int c) {
     case 'r':
     case 'R':
       return Key::RepeatToggle;
+    case '?':
+      return Key::HelpToggle;
     default:
       return Key::None;
   }
@@ -197,8 +199,29 @@ struct Tui::Impl {
   bool has_playing = false;
   std::string playing_path;
   std::string error;
+  bool help_visible = false;
   std::vector<float> levels;
   std::vector<float> peaks;
+  std::string input_buf;
+  TuiClick pending_click;
+  bool click_valid = false;
+  int layout_cols = 80;
+  int layout_rows = 24;
+  int layout_control_row = -1;
+  int layout_progress_row = -1;
+  int layout_list_start = -1;
+  int layout_list_rows = 0;
+  int layout_help_row = -1;
+  int btn_prev_x0 = 0;
+  int btn_prev_w = 0;
+  int btn_play_x0 = 0;
+  int btn_play_w = 0;
+  int btn_next_x0 = 0;
+  int btn_next_w = 0;
+  int vol_x0 = 0;
+  int vol_w = 0;
+  int prog_x0 = 0;
+  int prog_w = 0;
 };
 
 Tui::Tui() : impl_(std::make_unique<Impl>()) {
@@ -223,7 +246,8 @@ void Tui::begin() {
   impl_->h_out = GetStdHandle(STD_OUTPUT_HANDLE);
   if (GetConsoleMode(impl_->h_in, &impl_->orig_in_mode)) {
     DWORD mode = impl_->orig_in_mode;
-    mode &= ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT);
+    mode &= ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_QUICK_EDIT_MODE);
+    mode |= ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS;
     SetConsoleMode(impl_->h_in, mode);
   }
   if (GetConsoleMode(impl_->h_out, &impl_->orig_out_mode)) {
@@ -244,7 +268,7 @@ void Tui::begin() {
     tcsetattr(STDIN_FILENO, TCSANOW, &raw);
   }
 #endif
-  const char* enter = "\x1b[?1049h\x1b[?25l\x1b[0m\x1b[2J\x1b[H";
+  const char* enter = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[0m\x1b[2J\x1b[H";
   fwrite(enter, 1, strlen(enter), stdout);
   fflush(stdout);
   impl_->started = true;
@@ -252,7 +276,7 @@ void Tui::begin() {
 
 void Tui::end() {
   if (!impl_->started) return;
-  const char* leave = "\x1b[0m\x1b[?25h\x1b[?1049l";
+  const char* leave = "\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l";
   fwrite(leave, 1, strlen(leave), stdout);
   fflush(stdout);
 #if defined(_WIN32)
@@ -267,52 +291,107 @@ void Tui::end() {
 Key Tui::poll_key(int timeout_ms) {
   if (!impl_->interactive) return Key::None;
 #if defined(_WIN32)
+  HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
   int waited = 0;
-  while (waited < timeout_ms) {
-    if (_kbhit()) {
-      int c = _getch();
-      if (c == 0 || c == 224) {
-        int c2 = _getch();
-        if (c2 == 72) return Key::SelectUp;
-        if (c2 == 80) return Key::SelectDown;
-        if (c2 == 75) return Key::SeekBack;
-        if (c2 == 77) return Key::SeekForward;
-        return Key::None;
+  for (;;) {
+    DWORD avail = 0;
+    if (GetNumberOfConsoleInputEvents(hin, &avail) && avail > 0) {
+      INPUT_RECORD rec{};
+      DWORD got = 0;
+      if (ReadConsoleInputW(hin, &rec, 1, &got) && got > 0) {
+        if (rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) {
+          WORD vk = rec.Event.KeyEvent.wVirtualKeyCode;
+          if (vk == VK_UP) return Key::SelectUp;
+          if (vk == VK_DOWN) return Key::SelectDown;
+          if (vk == VK_LEFT) return Key::SeekBack;
+          if (vk == VK_RIGHT) return Key::SeekForward;
+          if (vk == VK_RETURN) return Key::PlaySelected;
+          if (vk == VK_BACK) return Key::Back;
+          WCHAR ch = rec.Event.KeyEvent.uChar.UnicodeChar;
+          if (ch != 0) {
+            Key k = map_char((int)ch);
+            if (k != Key::None) return k;
+          }
+          continue;
+        }
+        if (rec.EventType == MOUSE_EVENT) {
+          MOUSE_EVENT_RECORD m = rec.Event.MouseEvent;
+          if ((m.dwEventFlags & MOUSE_MOVED) == 0 &&
+              (m.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED) != 0) {
+            impl_->pending_click.x = m.dwMousePosition.X;
+            impl_->pending_click.y = m.dwMousePosition.Y;
+            impl_->click_valid = true;
+            return Key::MouseClick;
+          }
+          continue;
+        }
+        continue;
       }
-      return map_char(c);
     }
-    Sleep(10);
-    waited += 10;
+    if (waited >= timeout_ms) return Key::None;
+    Sleep(5);
+    waited += 5;
   }
-  return Key::None;
 #else
-  pollfd pfd{};
-  pfd.fd = STDIN_FILENO;
-  pfd.events = POLLIN;
-  int r = poll(&pfd, 1, timeout_ms);
-  if (r <= 0 || !(pfd.revents & POLLIN)) return Key::None;
-  unsigned char buf[64];
-  ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
-  if (n <= 0) return Key::None;
-  for (ssize_t i = 0; i < n; ++i) {
-    unsigned char c = buf[i];
-    if (c == 27) {
-      if (i + 2 < n && (buf[i + 1] == '[' || buf[i + 1] == 'O')) {
-        unsigned char code = buf[i + 2];
-        i += 2;
+  auto parse_buffer = [&]() -> Key {
+    std::string& b = impl_->input_buf;
+    for (;;) {
+      if (b.empty()) return Key::None;
+      unsigned char c = (unsigned char)b[0];
+      if (c == 27) {
+        if (b.size() < 2) return Key::None;
+        if (b[1] != '[' && b[1] != 'O') {
+          b.erase(0, 1);
+          continue;
+        }
+        if (b.size() < 3) return Key::None;
+        if (b[1] == '[' && b[2] == '<') {
+          size_t end = b.find_first_of("Mm", 3);
+          if (end == std::string::npos) {
+            if (b.size() > 64) b.erase(0, 3);
+            return Key::None;
+          }
+          std::string params = b.substr(3, end - 3);
+          char term = b[end];
+          b.erase(0, end + 1);
+          int btn = 0, mx = 0, my = 0;
+          if (sscanf(params.c_str(), "%d;%d;%d", &btn, &mx, &my) == 3) {
+            if (term == 'M' && (btn & 3) == 0 && (btn & (32 | 64 | 128)) == 0) {
+              impl_->pending_click.x = mx - 1;
+              impl_->pending_click.y = my - 1;
+              impl_->click_valid = true;
+              return Key::MouseClick;
+            }
+          }
+          continue;
+        }
+        unsigned char code = (unsigned char)b[2];
+        b.erase(0, 3);
         if (code == 'A') return Key::SelectUp;
         if (code == 'B') return Key::SelectDown;
         if (code == 'C') return Key::SeekForward;
         if (code == 'D') return Key::SeekBack;
-      } else if (i + 1 < n && (buf[i + 1] == '[' || buf[i + 1] == 'O')) {
-        i += 1;
+        continue;
       }
-      continue;
+      char ch = b[0];
+      b.erase(0, 1);
+      Key k = map_char((unsigned char)ch);
+      if (k != Key::None) return k;
     }
-    Key k = map_char(c);
+  };
+  for (;;) {
+    Key k = parse_buffer();
     if (k != Key::None) return k;
+    pollfd pfd{};
+    pfd.fd = STDIN_FILENO;
+    pfd.events = POLLIN;
+    int r = poll(&pfd, 1, timeout_ms);
+    if (r <= 0 || !(pfd.revents & POLLIN)) return Key::None;
+    unsigned char buf[128];
+    ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+    if (n <= 0) return Key::None;
+    impl_->input_buf.append(reinterpret_cast<const char*>(buf), (size_t)n);
   }
-  return Key::None;
 #endif
 }
 
@@ -374,6 +453,72 @@ void Tui::clear_playing() {
 
 void Tui::set_error(const std::string& msg) { impl_->error = sanitize_label(msg); }
 
+void Tui::toggle_help() { impl_->help_visible = !impl_->help_visible; }
+
+bool Tui::help_visible() const { return impl_->help_visible; }
+
+bool Tui::take_click(TuiClick& click) {
+  if (!impl_->click_valid) return false;
+  click = impl_->pending_click;
+  impl_->click_valid = false;
+  return true;
+}
+
+TuiHit Tui::hit_test(int x, int y) const {
+  TuiHit hit;
+  const Impl& im = *impl_;
+  if (x < 0 || y < 0 || x >= im.layout_cols || y >= im.layout_rows) return hit;
+  if (y == im.layout_control_row) {
+    if (x >= im.btn_prev_x0 && x < im.btn_prev_x0 + im.btn_prev_w) {
+      hit.target = TuiTarget::Prev;
+      return hit;
+    }
+    if (x >= im.btn_play_x0 && x < im.btn_play_x0 + im.btn_play_w) {
+      hit.target = TuiTarget::PlayPause;
+      return hit;
+    }
+    if (x >= im.btn_next_x0 && x < im.btn_next_x0 + im.btn_next_w) {
+      hit.target = TuiTarget::Next;
+      return hit;
+    }
+    if (im.vol_w > 0 && x >= im.vol_x0 && x < im.vol_x0 + im.vol_w) {
+      hit.target = TuiTarget::Volume;
+      double f = ((double)(x - im.vol_x0) + 0.5) / (double)im.vol_w;
+      if (f < 0.0) f = 0.0;
+      if (f > 1.0) f = 1.0;
+      hit.fraction = f;
+      return hit;
+    }
+    return hit;
+  }
+  if (y == im.layout_progress_row) {
+    if (im.prog_w > 0 && x >= im.prog_x0 && x < im.prog_x0 + im.prog_w) {
+      hit.target = TuiTarget::Progress;
+      double f = ((double)(x - im.prog_x0) + 0.5) / (double)im.prog_w;
+      if (f < 0.0) f = 0.0;
+      if (f > 1.0) f = 1.0;
+      hit.fraction = f;
+      return hit;
+    }
+    return hit;
+  }
+  if (y >= im.layout_list_start &&
+      y < im.layout_list_start + im.layout_list_rows) {
+    size_t slot = (size_t)(y - im.layout_list_start);
+    size_t row = im.scroll_top + slot;
+    if (row < im.entries.size()) {
+      hit.target = TuiTarget::PlaylistRow;
+      hit.row = row;
+    }
+    return hit;
+  }
+  if (y == im.layout_help_row) {
+    hit.target = TuiTarget::Footer;
+    return hit;
+  }
+  return hit;
+}
+
 int Tui::terminal_width() { return terminal_cols(); }
 
 int Tui::terminal_height() { return terminal_rows(); }
@@ -385,6 +530,14 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   int rows = terminal_rows();
   if (cols < 10) cols = 10;
   if (rows < 4) return;
+
+  impl_->layout_cols = cols;
+  impl_->layout_rows = rows;
+  impl_->layout_control_row = -1;
+  impl_->layout_progress_row = -1;
+  impl_->layout_list_start = -1;
+  impl_->layout_list_rows = 0;
+  impl_->layout_help_row = -1;
 
   const bool color = impl_->color;
   std::string frame;
@@ -417,6 +570,11 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     list_rows = 1;
     eq_rows = std::max(1, rows - 8);
   }
+  impl_->layout_control_row = eq_rows + 1;
+  impl_->layout_progress_row = eq_rows + 3;
+  impl_->layout_list_start = eq_rows + 6;
+  impl_->layout_list_rows = list_rows;
+  impl_->layout_help_row = rows - 1;
 
   const size_t n = kFftSize;
   std::vector<float> re(n, 0.0f);
@@ -541,6 +699,14 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     std::string vol_plain =
         "VOL [" + std::string((size_t)bar_cells, '#') + "] " + pct_str;
     std::string left_part = transport + "  " + time_str + "  " + vol_plain;
+    impl_->btn_prev_x0 = 0;
+    impl_->btn_prev_w = (int)prev_btn.size();
+    impl_->btn_play_x0 = impl_->btn_prev_x0 + impl_->btn_prev_w + 1;
+    impl_->btn_play_w = (int)play_btn.size();
+    impl_->btn_next_x0 = impl_->btn_play_x0 + impl_->btn_play_w + 1;
+    impl_->btn_next_w = (int)next_btn.size();
+    impl_->vol_x0 = (int)transport.size() + 2 + (int)time_str.size() + 2 + 5;
+    impl_->vol_w = bar_cells;
     auto add = [&](const char* sty, const std::string& text) {
       if (color && sty) frame += sty;
       frame += text;
@@ -581,6 +747,8 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     int fixed = 1 + (int)elapsed.size() + 2 + 2 + (int)total.size();
     int bar_w = cols - fixed;
     if (bar_w < 5) bar_w = 5;
+    impl_->prog_x0 = 1 + (int)elapsed.size() + 2;
+    impl_->prog_w = bar_w;
     double progress = 0.0;
     if (has && status.duration > 0.0) {
       progress = status.position / status.duration;
@@ -632,12 +800,8 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   end_line();
 
   {
-    std::string sep((size_t)cols, '-');
-    const char* title = " playlist ";
-    if (cols > (int)strlen(title) + 4) {
-      int pos = (cols - (int)strlen(title)) / 2;
-      sep.replace((size_t)pos, strlen(title), title);
-    }
+    std::string sep = "---- playlist ----";
+    if ((int)sep.size() > cols) sep.resize((size_t)cols);
     begin_line();
     if (color) frame += "\x1b[36m";
     frame += sep;
@@ -706,7 +870,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (err) {
       line = " ERROR: " + impl_->error;
     } else {
-      line = "Up/Dn sel Ent open Bksp up Spc pause <> seek +/- vol n/p next r repeat q quit";
+      line = "? for keys";
     }
     if ((int)line.size() > cols) line.resize((size_t)cols);
     begin_line();
@@ -714,6 +878,48 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     frame += line;
     if (color) frame += "\x1b[0m";
     end_line();
+  }
+
+  if (impl_->help_visible) {
+    std::vector<std::string> contents = {
+        "Up/Down or k/j   move selection",
+        "Enter            open folder / play track",
+        "Backspace or h   go up a folder",
+        "Space            pause / resume",
+        "Left / Right     seek 5 seconds",
+        "+ / -            volume up / down",
+        "n / p            next / previous track",
+        "r                repeat current song",
+        "?                toggle this help",
+        "q                quit",
+        "Mouse            click buttons and bars",
+        "                 double-click a playlist row",
+        "                 click footer for keys"};
+    size_t inner = 0;
+    for (const std::string& c : contents) inner = std::max(inner, c.size());
+    int box_w = (int)inner + 4;
+    int box_h = (int)contents.size() + 2;
+    if (box_w <= cols && box_h <= rows) {
+      int top = (rows - box_h) / 2 + 1;
+      int left = (cols - box_w) / 2 + 1;
+      std::string border = "+" + std::string(inner + 2, '-') + "+";
+      auto put_line = [&](int row1, const std::string& text) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "\x1b[%d;%dH", row1, left);
+        frame += buf;
+        if (color) frame += "\x1b[40;97m";
+        frame += text;
+        if (color) frame += "\x1b[0m";
+      };
+      put_line(top, border);
+      for (size_t i = 0; i < contents.size(); ++i) {
+        std::string line = "| " + contents[i];
+        line.append(inner - contents[i].size(), ' ');
+        line += " |";
+        put_line(top + 1 + (int)i, line);
+      }
+      put_line(top + box_h - 1, border);
+    }
   }
 
   fwrite(frame.data(), 1, frame.size(), stdout);

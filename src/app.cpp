@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -358,6 +359,60 @@ int run_app(const Options& opts) {
       }
       finished = player->finished();
     } else {
+      auto request_next = [&]() -> bool {
+        if (idx + 1 < playlist.size()) {
+          idx = idx + 1;
+          return true;
+        }
+        if (opts.loop && !playlist.empty()) {
+          idx = 0;
+          return true;
+        }
+        return false;
+      };
+      auto request_prev = [&]() -> bool {
+        if (idx > 0) {
+          --idx;
+          return true;
+        }
+        if (opts.loop && !playlist.empty()) {
+          idx = playlist.size() - 1;
+          return true;
+        }
+        return false;
+      };
+      auto activate_selected = [&]() -> bool {
+        if (view_stack.empty()) return false;
+        size_t sel = tui.selected();
+        if (sel >= view_stack.back().entries.size()) return false;
+        TuiEntry e = view_stack.back().entries[sel];
+        if (e.is_dir) {
+          std::vector<BrowserEntry> sub;
+          std::string lerr;
+          if (list_directory_view(e.path, sub, lerr)) {
+            view_stack.back().selected = sel;
+            view_stack.push_back({make_tui_entries(sub, duration_cache), 0});
+            tui.set_view(view_stack.back().entries);
+            tui.set_selected(0);
+            tui.set_error("");
+          } else {
+            tui.set_error(lerr);
+          }
+          return false;
+        }
+        auto it = path_index.find(e.path);
+        if (it == path_index.end()) {
+          tui.set_error("track not found in playlist: " + e.path);
+          return false;
+        }
+        if (it->second != idx) {
+          idx = it->second;
+          return true;
+        }
+        return false;
+      };
+      auto last_click_time = std::chrono::steady_clock::time_point::min();
+      size_t last_click_row = static_cast<size_t>(-1);
       while (!player->finished() && !g_interrupt) {
         Key k = tui.poll_key(60);
         if (k == Key::Quit) {
@@ -388,55 +443,67 @@ int run_app(const Options& opts) {
           }
         } else if (k == Key::RepeatToggle) {
           repeat_single = !repeat_single;
+        } else if (k == Key::HelpToggle) {
+          tui.toggle_help();
         } else if (k == Key::Next) {
-          if (idx + 1 < playlist.size()) {
-            idx = idx + 1;
-            change_track = true;
-            break;
-          } else if (opts.loop && !playlist.empty()) {
-            idx = 0;
+          if (request_next()) {
             change_track = true;
             break;
           }
         } else if (k == Key::Prev) {
-          if (idx > 0) {
-            --idx;
-            change_track = true;
-            break;
-          } else if (opts.loop && !playlist.empty()) {
-            idx = playlist.size() - 1;
+          if (request_prev()) {
             change_track = true;
             break;
           }
         } else if (k == Key::PlaySelected) {
-          if (!view_stack.empty()) {
-            const ViewState& view = view_stack.back();
-            size_t sel = tui.selected();
-            if (sel < view.entries.size()) {
-              const TuiEntry& e = view.entries[sel];
-              if (e.is_dir) {
-                std::vector<BrowserEntry> sub;
-                std::string lerr;
-                if (list_directory_view(e.path, sub, lerr)) {
-                  view_stack.back().selected = sel;
-                  view_stack.push_back({make_tui_entries(sub, duration_cache), 0});
-                  tui.set_view(view_stack.back().entries);
-                  tui.set_selected(0);
-                  tui.set_error("");
-                } else {
-                  tui.set_error(lerr);
+          if (activate_selected()) {
+            change_track = true;
+            break;
+          }
+        } else if (k == Key::MouseClick) {
+          TuiClick click;
+          if (tui.take_click(click)) {
+            if (tui.help_visible()) {
+              tui.toggle_help();
+            } else {
+              TuiHit hit = tui.hit_test(click.x, click.y);
+              if (hit.target == TuiTarget::Prev) {
+                if (request_prev()) {
+                  change_track = true;
+                  break;
                 }
-              } else {
-                auto it = path_index.find(e.path);
-                if (it != path_index.end()) {
-                  if (it->second != idx) {
-                    idx = it->second;
-                    change_track = true;
-                    break;
+              } else if (hit.target == TuiTarget::PlayPause) {
+                player->toggle_pause();
+              } else if (hit.target == TuiTarget::Next) {
+                if (request_next()) {
+                  change_track = true;
+                  break;
+                }
+              } else if (hit.target == TuiTarget::Progress) {
+                double dur = player->duration();
+                if (dur > 0.0) player->request_seek(hit.fraction * dur);
+              } else if (hit.target == TuiTarget::Volume) {
+                player->set_volume(hit.fraction);
+              } else if (hit.target == TuiTarget::PlaylistRow) {
+                if (!view_stack.empty() &&
+                    hit.row < view_stack.back().entries.size()) {
+                  tui.set_selected(hit.row);
+                  view_stack.back().selected = hit.row;
+                  auto now = std::chrono::steady_clock::now();
+                  if (hit.row == last_click_row &&
+                      now - last_click_time < std::chrono::milliseconds(500)) {
+                    last_click_row = static_cast<size_t>(-1);
+                    if (activate_selected()) {
+                      change_track = true;
+                      break;
+                    }
+                  } else {
+                    last_click_row = hit.row;
+                    last_click_time = now;
                   }
-                } else {
-                  tui.set_error("track not found in playlist: " + e.path);
                 }
+              } else if (hit.target == TuiTarget::Footer) {
+                tui.toggle_help();
               }
             }
           }
@@ -504,7 +571,12 @@ void print_usage(FILE* out) {
           "  left / right        seek back/forward 5 seconds\n"
           "  + / -               volume up/down\n"
           "  n / p               next/previous track\n"
-          "  q                   quit\n");
+          "  r                   repeat current track\n"
+          "  ?                   show/hide key help\n"
+          "  q                   quit\n"
+          "\n"
+          "Mouse clicks work on the control buttons, volume and progress bars,\n"
+          "playlist rows (double-click to open/play), and the footer help hint.\n");
 }
 
 bool parse_args(int argc, char** argv, Options& opts, std::string& error) {

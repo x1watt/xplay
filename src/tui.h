@@ -19,7 +19,9 @@ enum class Key {
   SelectDown,
   PlaySelected,
   Back,
-  RepeatToggle
+  RepeatToggle,
+  HelpToggle,
+  MouseClick
 };
 
 struct TuiStatus {
@@ -39,6 +41,28 @@ struct TuiEntry {
   std::string path;
   bool is_dir = false;
   double duration = 0.0;
+};
+
+struct TuiClick {
+  int x = 0;
+  int y = 0;
+};
+
+enum class TuiTarget {
+  None,
+  Prev,
+  PlayPause,
+  Next,
+  Progress,
+  Volume,
+  PlaylistRow,
+  Footer
+};
+
+struct TuiHit {
+  TuiTarget target = TuiTarget::None;
+  size_t row = 0;
+  double fraction = 0.0;
 };
 
 class Tui {
@@ -61,6 +85,11 @@ class Tui {
   void set_playing_path(const std::string& path);
   void clear_playing();
   void set_error(const std::string& msg);
+
+  void toggle_help();
+  bool help_visible() const;
+  bool take_click(TuiClick& click);
+  TuiHit hit_test(int x, int y) const;
 
   void draw(const TuiStatus& status, const float* samples, size_t sample_count,
             int sample_rate);

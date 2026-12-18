@@ -98,8 +98,18 @@ Go back to the previous track.
 Toggle repeat-one mode for the current track.  While active, the track
 restarts from the beginning when it finishes until r is pressed again.
 .TP
+.B ?
+Show or hide the key reference overlay.
+.TP
 .B q
 Quit.
+.SH MOUSE
+Mouse reporting is enabled in the TUI.  Clicking the previous, play/pause
+and next buttons in the control panel performs those actions.  Clicking
+the progress bar seeks to that position, and clicking the volume bar
+sets the volume.  Clicking a playlist row selects it; double-clicking a
+folder row opens the folder and double-clicking a file row plays it.
+Clicking the bottom footer toggles the key reference overlay.
 .SH EXAMPLES
 .TP
 .B xplay album/
