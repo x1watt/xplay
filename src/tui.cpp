@@ -407,7 +407,7 @@ Key Tui::poll_key(int timeout_ms) {
         }
         if (rec.EventType == MOUSE_EVENT) {
           MOUSE_EVENT_RECORD m = rec.Event.MouseEvent;
-          if ((m.dwEventFlags & MOUSE_WHEEL) != 0) {
+          if ((m.dwEventFlags & MOUSE_WHEELED) != 0) {
             short delta = (short)HIWORD(m.dwButtonState);
             if (delta > 0) return Key::ScrollUp;
             if (delta < 0) return Key::ScrollDown;
