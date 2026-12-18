@@ -1,0 +1,221 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "decoder.h"
+
+#ifndef FIXTURE_DIR
+#define FIXTURE_DIR "."
+#endif
+
+namespace {
+
+struct Case {
+  const char* file;
+  const char* format;
+  int sample_rate;
+  int channels;
+  long expected_frames;
+  bool has_tags;
+};
+
+const Case kCases[] = {
+    {"test.mp3", "MP3", 44100, 2, 44100, true},
+    {"test.flac", "FLAC", 44100, 2, 44100, true},
+    {"test.wav", "WAV", 44100, 2, 44100, false},
+    {"test.ogg", "Ogg Vorbis", 44100, 2, 44100, true},
+    {"test.opus", "Ogg Opus", 48000, 2, 48000, true},
+    {"test_opus.webm", "Matroska", 48000, 2, 48648, true},
+    {"test_vorbis.webm", "Matroska", 44100, 2, 44160, true},
+    {"test_opus.mka", "Matroska", 48000, 2, 48648, true},
+};
+
+std::string fixture(const char* name) {
+  return std::string(FIXTURE_DIR) + "/" + name;
+}
+
+bool decode_all(Decoder& dec, std::vector<float>& out, long& frames) {
+  const AudioSpec spec = dec.spec();
+  std::vector<float> buf((size_t)1024 * (size_t)spec.channels);
+  frames = 0;
+  out.clear();
+  for (;;) {
+    int n = dec.read(buf.data(), 1024);
+    if (n < 0) return false;
+    if (n == 0) break;
+    out.insert(out.end(), buf.begin(),
+               buf.begin() + (std::ptrdiff_t)((size_t)n * (size_t)spec.channels));
+    frames += n;
+  }
+  return true;
+}
+
+double rms(const std::vector<float>& pcm) {
+  if (pcm.empty()) return 0.0;
+  double sum = 0.0;
+  for (float v : pcm) sum += (double)v * (double)v;
+  return std::sqrt(sum / (double)pcm.size());
+}
+
+bool test_case(const Case& c) {
+  std::string path = fixture(c.file);
+  std::string err;
+  auto dec = open_decoder(path, err);
+  if (!dec) {
+    fprintf(stderr, "FAIL %s: open failed: %s\n", c.file, err.c_str());
+    return false;
+  }
+  AudioSpec spec = dec->spec();
+  if (spec.sample_rate != c.sample_rate || spec.channels != c.channels) {
+    fprintf(stderr, "FAIL %s: spec %d/%d, want %d/%d\n", c.file, spec.sample_rate,
+            spec.channels, c.sample_rate, c.channels);
+    return false;
+  }
+  if (std::strcmp(dec->format_name(), c.format) != 0) {
+    fprintf(stderr, "FAIL %s: format %s, want %s\n", c.file, dec->format_name(), c.format);
+    return false;
+  }
+  TrackMeta meta = dec->meta();
+  if (meta.duration < 0.95 || meta.duration > 1.05) {
+    fprintf(stderr, "FAIL %s: duration %.3f out of range\n", c.file, meta.duration);
+    return false;
+  }
+  if (c.has_tags) {
+    if (meta.title != "Test Song" || meta.artist != "Test Artist" ||
+        meta.album != "Test Album") {
+      fprintf(stderr, "FAIL %s: tags title='%s' artist='%s' album='%s'\n", c.file,
+              meta.title.c_str(), meta.artist.c_str(), meta.album.c_str());
+      return false;
+    }
+  }
+  std::vector<float> full;
+  long frames = 0;
+  if (!decode_all(*dec, full, frames)) {
+    fprintf(stderr, "FAIL %s: decode error\n", c.file);
+    return false;
+  }
+  long tol = (std::strcmp(c.format, "MP3") == 0 || std::strcmp(c.format, "FLAC") == 0 ||
+              std::strcmp(c.format, "WAV") == 0 || std::strcmp(c.format, "Ogg Vorbis") == 0 ||
+              std::strcmp(c.format, "Ogg Opus") == 0)
+                 ? 0
+                 : 2000;
+  if (std::labs(frames - c.expected_frames) > tol) {
+    fprintf(stderr, "FAIL %s: frames %ld, want %ld\n", c.file, frames, c.expected_frames);
+    return false;
+  }
+  double level = rms(full);
+  if (level < 0.02 || level > 1.0) {
+    fprintf(stderr, "FAIL %s: unexpected signal rms %.4f\n", c.file, level);
+    return false;
+  }
+
+  const double seek_time = 0.4;
+  std::string err2;
+  auto dec2 = open_decoder(path, err2);
+  if (!dec2 || !dec2->seek(seek_time)) {
+    fprintf(stderr, "FAIL %s: seek failed: %s\n", c.file, err2.c_str());
+    return false;
+  }
+  std::vector<float> seeked;
+  long seek_frames = 0;
+  if (!decode_all(*dec2, seeked, seek_frames)) {
+    fprintf(stderr, "FAIL %s: seek decode error\n", c.file);
+    return false;
+  }
+  long expected_seek = frames - (long)(seek_time * (double)c.sample_rate);
+  if (std::labs(seek_frames - expected_seek) > 2500) {
+    fprintf(stderr, "FAIL %s: seek frames %ld, want about %ld\n", c.file, seek_frames,
+            expected_seek);
+    return false;
+  }
+
+  const size_t ch = (size_t)c.channels;
+  long base_frame = (long)(seek_time * (double)c.sample_rate);
+  long cmp_frames = std::min<long>(seek_frames, (long)(0.25 * c.sample_rate));
+  if (cmp_frames < 1000) {
+    fprintf(stderr, "FAIL %s: too few seeked frames for comparison\n", c.file);
+    return false;
+  }
+  auto score = [&](long lag) -> double {
+    long start = base_frame + lag;
+    if (start < 0 || start + cmp_frames > frames) return -1e30;
+    double dot = 0.0;
+    for (long f = 0; f < cmp_frames; f += 5) {
+      dot += (double)seeked[(size_t)f * ch] * (double)full[(size_t)(start + f) * ch];
+    }
+    return dot;
+  };
+  long max_lag = (long)(0.09 * c.sample_rate);
+  long best_lag = 0;
+  double best = -1e30;
+  for (long lag = -max_lag; lag <= max_lag; lag += 4) {
+    double s = score(lag);
+    if (s > best) {
+      best = s;
+      best_lag = lag;
+    }
+  }
+  long coarse = best_lag;
+  for (long lag = coarse - 5; lag <= coarse + 5; ++lag) {
+    double s = score(lag);
+    if (s > best) {
+      best = s;
+      best_lag = lag;
+    }
+  }
+  if (best <= 0.0) {
+    fprintf(stderr, "FAIL %s: seek alignment correlation failed\n", c.file);
+    return false;
+  }
+  long start = base_frame + best_lag;
+  double err_sum = 0.0;
+  double sig_sum = 0.0;
+  for (long f = 0; f < cmp_frames; f += 3) {
+    double a = seeked[(size_t)f * ch];
+    double b = full[(size_t)(start + f) * ch];
+    err_sum += (a - b) * (a - b);
+    sig_sum += b * b;
+  }
+  double rel_err = std::sqrt(err_sum / std::max(1e-12, sig_sum));
+  if (rel_err > 0.25) {
+    fprintf(stderr, "FAIL %s: seek mismatch rel_err=%.3f lag=%ld\n", c.file, rel_err,
+            best_lag);
+    return false;
+  }
+  printf("ok %-18s frames=%-6ld seek=%-6ld lag=%+.1fms rel_err=%.4f\n", c.file, frames,
+         seek_frames, 1000.0 * (double)best_lag / (double)c.sample_rate, rel_err);
+  return true;
+}
+
+bool test_aac_error() {
+  const char* files[] = {"test_aac.m4a", "test_aac.mp4"};
+  for (const char* f : files) {
+    std::string err;
+    auto dec = open_decoder(fixture(f), err);
+    if (dec) {
+      fprintf(stderr, "FAIL %s: expected AAC rejection\n", f);
+      return false;
+    }
+    if (err.find("AAC") == std::string::npos) {
+      fprintf(stderr, "FAIL %s: unexpected error: %s\n", f, err.c_str());
+      return false;
+    }
+    printf("ok %-18s rejected: %s\n", f, err.c_str());
+  }
+  return true;
+}
+
+}  // namespace
+
+int main() {
+  bool ok = true;
+  for (const Case& c : kCases) {
+    if (!test_case(c)) ok = false;
+  }
+  if (!test_aac_error()) ok = false;
+  return ok ? 0 : 1;
+}

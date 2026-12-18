@@ -1,0 +1,353 @@
+#include "app.h"
+
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "decoder.h"
+#include "player.h"
+#include "playlist.h"
+#include "tui.h"
+
+namespace {
+
+volatile std::sig_atomic_t g_interrupt = 0;
+
+void handle_signal(int) { g_interrupt = 1; }
+
+std::string format_time(double seconds) {
+  if (seconds < 0) seconds = 0;
+  long total = (long)seconds;
+  long h = total / 3600;
+  long m = (total % 3600) / 60;
+  long s = total % 60;
+  char buf[32];
+  if (h > 0) {
+    snprintf(buf, sizeof(buf), "%ld:%02ld:%02ld", h, m, s);
+  } else {
+    snprintf(buf, sizeof(buf), "%02ld:%02ld", m, s);
+  }
+  return buf;
+}
+
+std::string display_name(const std::string& path, const TrackMeta& meta) {
+  std::string title = meta.title.empty() ? filename_title(path) : meta.title;
+  if (!meta.artist.empty()) return meta.artist + " - " + title;
+  return title;
+}
+
+int run_info(const Options& opts) {
+  int rc = 0;
+  for (const std::string& path : opts.inputs) {
+    std::string err;
+    auto dec = open_decoder(path, err);
+    if (!dec) {
+      fprintf(stderr, "xplay: %s: %s\n", path.c_str(), err.c_str());
+      rc = 1;
+      continue;
+    }
+    AudioSpec spec = dec->spec();
+    TrackMeta meta = dec->meta();
+    printf("file: %s\n", path.c_str());
+    printf("format: %s\n", dec->format_name());
+    printf("title: %s\n", meta.title.c_str());
+    printf("artist: %s\n", meta.artist.c_str());
+    printf("album: %s\n", meta.album.c_str());
+    printf("duration: %.3f\n", meta.duration);
+    printf("sample_rate: %d\n", spec.sample_rate);
+    printf("channels: %d\n", spec.channels);
+  }
+  return rc;
+}
+
+int run_decode_raw(const Options& opts) {
+  if (opts.inputs.empty()) {
+    fprintf(stderr, "xplay: no input file for --decode-raw\n");
+    return 1;
+  }
+  const std::string& path = opts.inputs[0];
+  std::string err;
+  auto dec = open_decoder(path, err);
+  if (!dec) {
+    fprintf(stderr, "xplay: %s: %s\n", path.c_str(), err.c_str());
+    return 1;
+  }
+  FILE* out = fopen(opts.decode_raw_path.c_str(), "wb");
+  if (!out) {
+    fprintf(stderr, "xplay: cannot open output file: %s\n", opts.decode_raw_path.c_str());
+    return 1;
+  }
+  AudioSpec spec = dec->spec();
+  if (opts.start_seek > 0.0) dec->seek(opts.start_seek);
+  std::vector<float> buf((size_t)1024 * (size_t)spec.channels);
+  int rc = 0;
+  for (;;) {
+    int n = dec->read(buf.data(), 1024);
+    if (n < 0) {
+      fprintf(stderr, "xplay: %s: decode error\n", path.c_str());
+      rc = 1;
+      break;
+    }
+    if (n == 0) break;
+    size_t samples = (size_t)n * (size_t)spec.channels;
+    if (fwrite(buf.data(), sizeof(float), samples, out) != samples) {
+      fprintf(stderr, "xplay: write error\n");
+      rc = 1;
+      break;
+    }
+  }
+  fclose(out);
+  return rc;
+}
+
+struct TuiGuard {
+  Tui* tui = nullptr;
+  bool active = false;
+  ~TuiGuard() {
+    if (tui && active) {
+      tui->clear_status();
+      tui->end();
+      fputc('\n', stdout);
+      fflush(stdout);
+    }
+  }
+};
+
+}  // namespace
+
+int run_app(const Options& opts) {
+  if (opts.info_mode) return run_info(opts);
+  if (opts.decode_raw) return run_decode_raw(opts);
+
+  g_interrupt = 0;
+  std::signal(SIGINT, handle_signal);
+  std::signal(SIGTERM, handle_signal);
+
+  std::vector<std::string> playlist;
+  std::string perr;
+  if (!expand_playlist_args(opts.inputs, playlist, perr)) {
+    fprintf(stderr, "xplay: %s\n", perr.c_str());
+    return 1;
+  }
+  if (playlist.empty()) {
+    fprintf(stderr, "xplay: no audio files found\n");
+    return 1;
+  }
+
+  Tui tui;
+  bool use_tui = tui.interactive() && !opts.no_tui;
+  TuiGuard guard;
+  if (use_tui) {
+    tui.begin();
+    guard.tui = &tui;
+    guard.active = true;
+  }
+
+  size_t idx = 0;
+  size_t played_count = 0;
+  int exit_code = 0;
+  bool quit = false;
+
+  while (true) {
+    if (g_interrupt) break;
+    if (idx >= playlist.size()) {
+      if (opts.loop && played_count > 0) {
+        idx = 0;
+        continue;
+      }
+      break;
+    }
+    const std::string& path = playlist[idx];
+    std::string err;
+    auto dec = open_decoder(path, err);
+    if (!dec) {
+      fprintf(stderr, "xplay: %s: %s\n", path.c_str(), err.c_str());
+      exit_code = 1;
+      ++idx;
+      continue;
+    }
+    TrackMeta meta = dec->meta();
+    std::string name = display_name(path, meta);
+    Player player(std::move(dec), opts.null_backend);
+    if (!player.start(err)) {
+      fprintf(stderr, "xplay: %s: %s\n", path.c_str(), err.c_str());
+      exit_code = 1;
+      ++idx;
+      continue;
+    }
+    played_count++;
+    player.set_volume(opts.volume);
+    if (opts.start_seek > 0.0 && idx == 0) player.request_seek(opts.start_seek);
+
+    bool next_requested = false;
+    bool prev_requested = false;
+
+    if (!use_tui) {
+      printf("Playing [%zu/%zu]: %s\n", idx + 1, playlist.size(), name.c_str());
+      fflush(stdout);
+      while (!player.finished() && !g_interrupt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+    } else {
+      while (!player.finished() && !g_interrupt) {
+        Key k = tui.poll_key(100);
+        if (k == Key::Quit) {
+          quit = true;
+          break;
+        }
+        if (k == Key::Pause) {
+          player.toggle_pause();
+        } else if (k == Key::SeekForward) {
+          player.seek_relative(5.0);
+        } else if (k == Key::SeekBack) {
+          player.seek_relative(-5.0);
+        } else if (k == Key::VolumeUp) {
+          player.set_volume(player.volume() + 0.05);
+        } else if (k == Key::VolumeDown) {
+          player.set_volume(player.volume() - 0.05);
+        } else if (k == Key::Next) {
+          next_requested = true;
+          break;
+        } else if (k == Key::Prev) {
+          prev_requested = true;
+          break;
+        }
+        double dur = player.duration();
+        std::string line = "[" + std::to_string(idx + 1) + "/" +
+                           std::to_string(playlist.size()) + "] " + name + " | " +
+                           format_time(player.position()) + " / " +
+                           (dur > 0 ? format_time(dur) : "--:--") + " | vol " +
+                           std::to_string((int)std::lround(player.volume() * 100.0)) +
+                           "%";
+        if (player.paused()) line += " | PAUSED";
+        tui.show_status(line);
+      }
+    }
+
+    player.stop();
+    if (use_tui) tui.clear_status();
+    if (quit || g_interrupt) break;
+    if (prev_requested) {
+      if (idx > 0) --idx;
+      else if (opts.loop && !playlist.empty()) idx = playlist.size() - 1;
+      continue;
+    }
+    if (next_requested) {
+      ++idx;
+      continue;
+    }
+    ++idx;
+  }
+
+  if (use_tui) {
+    tui.clear_status();
+    tui.end();
+    guard.active = false;
+    fputc('\n', stdout);
+    fflush(stdout);
+  }
+  return exit_code;
+}
+
+void print_usage(FILE* out) {
+  fprintf(out,
+          "Usage: xplay [options] <file|directory|playlist.m3u>...\n"
+          "\n"
+          "Plays music from MP3, FLAC, WAV, Ogg Vorbis/Opus and WebM/MKA files\n"
+          "(audio tracks only).\n"
+          "\n"
+          "Options:\n"
+          "  -h, --help          show this help and exit\n"
+          "  -V, --version       show version and exit\n"
+          "      --null          use the null audio backend (no sound)\n"
+          "      --no-tui        plain output, no interactive status line\n"
+          "      --loop          repeat the playlist when it ends\n"
+          "  -v, --volume N      initial volume, 0-100 (default 100)\n"
+          "      --seek SEC      start playback at SEC seconds (first track)\n"
+          "      --info          print track metadata as key: value lines\n"
+          "      --decode-raw F  decode first file to raw float32 PCM file F\n"
+          "\n"
+          "Interactive keys:\n"
+          "  space               pause/resume\n"
+          "  left / right        seek back/forward 5 seconds\n"
+          "  + / -               volume up/down\n"
+          "  n / p               next/previous track\n"
+          "  q                   quit\n");
+}
+
+bool parse_args(int argc, char** argv, Options& opts, std::string& error) {
+  bool end_opts = false;
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    if (!end_opts && a == "--") {
+      end_opts = true;
+      continue;
+    }
+    if (!end_opts && a.size() > 1 && a[0] == '-') {
+      if (a == "-h" || a == "--help") {
+        opts.show_help = true;
+      } else if (a == "-V" || a == "--version") {
+        opts.show_version = true;
+      } else if (a == "--null") {
+        opts.null_backend = true;
+      } else if (a == "--no-tui") {
+        opts.no_tui = true;
+      } else if (a == "--loop") {
+        opts.loop = true;
+      } else if (a == "--info") {
+        opts.info_mode = true;
+      } else if (a == "-v" || a == "--volume") {
+        if (i + 1 >= argc) {
+          error = "missing value for " + a;
+          return false;
+        }
+        try {
+          double v = std::stod(argv[++i]);
+          if (v > 1.0) v /= 100.0;
+          if (v < 0.0) v = 0.0;
+          if (v > 1.0) v = 1.0;
+          opts.volume = v;
+        } catch (...) {
+          error = "invalid volume value";
+          return false;
+        }
+      } else if (a == "--seek") {
+        if (i + 1 >= argc) {
+          error = "missing value for " + a;
+          return false;
+        }
+        try {
+          double v = std::stod(argv[++i]);
+          if (v < 0.0) v = 0.0;
+          opts.start_seek = v;
+        } catch (...) {
+          error = "invalid seek value";
+          return false;
+        }
+      } else if (a == "--decode-raw") {
+        if (i + 1 >= argc) {
+          error = "missing value for " + a;
+          return false;
+        }
+        opts.decode_raw = true;
+        opts.decode_raw_path = argv[++i];
+      } else {
+        error = "unknown option: " + a;
+        return false;
+      }
+    } else {
+      opts.inputs.push_back(a);
+    }
+  }
+  if (!opts.show_help && !opts.show_version && opts.inputs.empty()) {
+    error = "no input files";
+    return false;
+  }
+  return true;
+}

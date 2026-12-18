@@ -1,0 +1,111 @@
+.TH XPLAY 1 "December 2026" "xplay 0.1.0" "User Commands"
+.SH NAME
+xplay \- command line music player for MP3, FLAC, WAV, Ogg, Opus and WebM/MKA audio
+.SH SYNOPSIS
+.B xplay
+.RI [ options ]
+.IR file | directory | playlist.m3u ...
+.SH DESCRIPTION
+.B xplay
+plays audio files and audio tracks found in WebM, MKA and MKV files.
+It runs in the terminal and shows a one line status display while playing.
+.PP
+Supported audio formats are MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus, and
+Opus or Vorbis tracks inside WebM, MKA and MKV containers.  Video tracks
+in containers are ignored.  AAC audio (the usual codec in MP4 and M4A
+files) is not included in this build; those files are rejected with a
+clear error message.
+.PP
+When given a directory, xplay plays the supported audio files found
+below that directory in sorted order.  M3U and M3U8 playlists are
+expanded, with relative paths resolved against the playlist location.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage information and exit.
+.TP
+.BR \-V ", " \-\-version
+Show version information and exit.
+.TP
+.B \-\-null
+Use the null audio backend, which produces no sound and runs in real
+time.  Useful for tests.
+.TP
+.B \-\-no\-tui
+Print plain "Playing" lines instead of the interactive status line.
+.TP
+.B \-\-loop
+Repeat the playlist when it ends.
+.TP
+.BR \-v ", " \-\-volume " " N
+Set the initial volume as a percentage from 0 to 100.  The default is 100.
+.TP
+.BI \-\-seek " SEC"
+Start playback of the first track at SEC seconds.
+.TP
+.B \-\-info
+Open each input and print metadata as key: value lines, then exit.
+Prints file, format, title, artist, album, duration, sample_rate and
+channels.  Exits with status 1 if any input cannot be opened.
+.TP
+.BI \-\-decode\-raw " FILE"
+Decode the first input to FILE as raw little endian float32 PCM at the
+native sample rate and channel count.  No audio device is opened.
+.SH INTERACTIVE KEYS
+.TP
+.B space
+Pause or resume playback.
+.TP
+.B left arrow, right arrow
+Seek backward or forward by 5 seconds.
+.TP
+.B +
+Increase volume by 5 percent.
+.TP
+.B \-
+Decrease volume by 5 percent.
+.TP
+.B n
+Skip to the next track.
+.TP
+.B p
+Go back to the previous track.
+.TP
+.B q
+Quit.
+.SH EXAMPLES
+.TP
+.B xplay album/
+Play all supported audio files below album/ in sorted order.
+.TP
+.B xplay \-\-loop \-v 80 mix.m3u
+Play a playlist repeatedly at 80 percent volume.
+.TP
+.B xplay \-\-info song.opus
+Print metadata and duration for an Ogg Opus file.
+.TP
+.B xplay \-\-decode\-raw out.raw song.ogg
+Decode song.ogg to raw float32 PCM without using an audio device.
+.SH EXIT STATUS
+.TP
+.B 0
+Playback completed successfully.
+.TP
+.B 1
+An input could not be opened, decoded, or played; in --info mode at
+least one input failed.
+.TP
+.B 2
+Invalid command line usage.
+.SH NOTES
+All codec and container code is compiled into xplay from bundled source
+(miniaudio, libogg, libopus and libvorbis).  Build and runtime do not
+depend on system codec packages or on external player programs.  Sound
+is delivered through the operating system audio interface via
+miniaudio.
+.SH AUTHOR
+Max Brito <maxbrito@pm.me>
+.SH SEE ALSO
+.BR ffplay (1),
+.BR mpv (1),
+.BR vlc (1)
