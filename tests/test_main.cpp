@@ -14,6 +14,7 @@
 #include "playlist.h"
 #include "probe.h"
 #include "state.h"
+#include "stats.h"
 #include "video_decode.h"
 #include "video_demux.h"
 
@@ -498,6 +499,35 @@ bool test_videos() {
   return ok;
 }
 
+bool test_stats_store() {
+  namespace fs = std::filesystem;
+  std::string path =
+      (fs::temp_directory_path() /
+       ("xplay_stats_test_" +
+        std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count()) +
+        ".stats"))
+          .string();
+  {
+    PlayStatsStore s(path);
+    s.record_play("/music/a.mp3", "Track A");
+    s.record_play("/music/b.mp3", "Track B");
+    s.record_play("/music/a.mp3", "Track A better");
+  }
+  PlayStatsStore loaded(path);
+  loaded.load();
+  auto sorted = loaded.sorted();
+  if (sorted.size() != 2 || sorted[0].path != "/music/a.mp3" ||
+      sorted[0].count != 2 || sorted[0].label != "Track A better" ||
+      sorted[1].count != 1) {
+    fprintf(stderr, "FAIL stats store counts/order/reload\n");
+    fs::remove(path);
+    return false;
+  }
+  fs::remove(path);
+  printf("ok stats store counts, sorting and reload\n");
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -512,5 +542,6 @@ int main() {
   if (!test_state_store()) ok = false;
   if (!test_favorites_store()) ok = false;
   if (!test_async_prober()) ok = false;
+  if (!test_stats_store()) ok = false;
   return ok ? 0 : 1;
 }

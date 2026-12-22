@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -25,8 +26,10 @@
 #include "playlist.h"
 #include "probe.h"
 #include "state.h"
+#include "stats.h"
 #include "tui.h"
 #include "util.h"
+#include "gui/gui_app.h"
 #include "video_player.h"
 
 namespace {
@@ -166,6 +169,15 @@ bool is_within_folder(const std::string& track_key, const std::string& folder_ke
   return sep == '/' || sep == '\\';
 }
 
+size_t random_other_index(size_t count, size_t avoid) {
+  if (count <= 1) return 0;
+  static std::mt19937 rng{std::random_device{}()};
+  std::uniform_int_distribution<size_t> dist(0, count - 2);
+  size_t v = dist(rng);
+  if (v >= avoid) ++v;
+  return v;
+}
+
 std::string display_name(const std::string& path, const TrackMeta& meta) {
   std::string title = meta.title.empty() ? filename_title(path) : meta.title;
   if (!meta.artist.empty()) return meta.artist + " - " + title;
@@ -267,6 +279,7 @@ struct TuiGuard {
 int run_app(const Options& opts) {
   if (opts.info_mode) return run_info(opts);
   if (opts.decode_raw) return run_decode_raw(opts);
+  if (opts.gui_mode) return run_gui(opts);
 
   g_interrupt = 0;
 #if defined(_WIN32)
@@ -338,6 +351,27 @@ int run_app(const Options& opts) {
     }
     return out;
   };
+  PlayStatsStore stats;
+  stats.load();
+  auto build_stats_entries = [&]() -> std::vector<TuiEntry> {
+    std::vector<TuiEntry> out;
+    for (const PlayStat& ps : stats.sorted()) {
+      std::string key = canonical_key(ps.path);
+      double dur = 0.0;
+      bool unr = false;
+      bool vid = false;
+      fill_entry_probe(key, prober, duration_cache, unreadable_cache, video_cache,
+                       dur, unr, vid, extension_looks_video(ps.path));
+      std::string label = ps.label.empty() ? filename_title(key) : ps.label;
+      std::string fname = fs::path(key).filename().string();
+      if (!fname.empty() && label.find(fname) == std::string::npos) {
+        label += " (" + fname + ")";
+      }
+      label = std::to_string(ps.count) + "x " + label;
+      out.push_back({label, key, false, dur, unr, vid});
+    }
+    return out;
+  };
 
   size_t idx = 0;
   double pending_seek = -1.0;
@@ -364,7 +398,22 @@ int run_app(const Options& opts) {
   TuiGuard guard;
   std::vector<ViewState> view_stack;
   std::vector<ViewState> fav_view_stack;
+  std::vector<ViewState> stats_view_stack;
   bool favorites_tab = false;
+  bool stats_tab = false;
+  auto refresh_stats_view = [&]() {
+    if (stats_view_stack.empty()) {
+      stats_view_stack.push_back({build_stats_entries(), 0, "", "stats", ""});
+    } else {
+      stats_view_stack[0].entries = build_stats_entries();
+    }
+    if (stats_tab && !stats_view_stack.empty()) {
+      size_t sel = stats_view_stack[0].selected;
+      tui.set_view(stats_view_stack[0].entries);
+      tui.set_selected(sel);
+      stats_view_stack[0].selected = tui.selected();
+    }
+  };
   auto apply_probe_update = [&](const std::string& key, const ProbeResult& res) {
     duration_cache[key] = res.duration;
     if (res.unreadable) unreadable_cache.insert(key);
@@ -404,6 +453,7 @@ int run_app(const Options& opts) {
       new_stack[0].selected = root_file_idx;
       view_stack = std::move(new_stack);
       favorites_tab = false;
+      stats_tab = false;
       tui.set_active_tab(0);
       tui.set_view(view_stack.back().entries);
       tui.set_selected(view_stack.back().selected);
@@ -482,6 +532,7 @@ int run_app(const Options& opts) {
     }
     view_stack = std::move(new_stack);
     favorites_tab = false;
+    stats_tab = false;
     tui.set_active_tab(0);
     tui.set_view(view_stack.back().entries);
     tui.set_selected(view_stack.back().selected);
@@ -515,6 +566,7 @@ int run_app(const Options& opts) {
       }
     }
     fav_view_stack.push_back({build_favorites_root_entries(), 0, "", "favorites", ""});
+    stats_view_stack.push_back({build_stats_entries(), 0, "", "stats", ""});
     for (const std::string& p : playlist) prober.request(canonical_key(p));
     tui.begin();
     guard.tui = &tui;
@@ -548,12 +600,64 @@ int run_app(const Options& opts) {
   size_t played_count = 0;
   int exit_code = 0;
   bool quit = false;
-  bool repeat_single = false;
+  RepeatMode repeat_mode = RepeatMode::Off;
   int prompt_mode = 0;
-  bool first_tui_startup = use_tui;
+  bool first_tui_startup = false;
   bool startup_paused_active = false;
   bool reveal_next_track = false;
+  bool find_active = false;
+  std::string find_query;
+  std::vector<TuiEntry> find_corpus;
+  std::vector<TuiEntry> find_results;
+  size_t find_selected = 0;
+
+  auto refresh_find_results = [&]() {
+    std::string q = lower_ascii(find_query);
+    find_results.clear();
+    for (const TuiEntry& e : find_corpus) {
+      if (unreadable_cache.find(e.path) != unreadable_cache.end()) continue;
+      if (!q.empty() && lower_ascii(e.label).find(q) == std::string::npos) continue;
+      find_results.push_back(e);
+      if (find_results.size() >= 1000) break;
+    }
+    if (find_results.empty()) {
+      find_selected = 0;
+    } else if (find_selected >= find_results.size()) {
+      find_selected = find_results.size() - 1;
+    }
+    if (use_tui) tui.update_find(find_query, find_results, find_selected);
+  };
+
+  auto build_find_corpus = [&]() {
+    find_corpus.clear();
+    std::unordered_set<std::string> seen;
+    auto add = [&](const std::string& p, const std::string& hint) {
+      (void)hint;
+      std::string key = canonical_key(p);
+      if (!seen.insert(key).second) return;
+      if (unreadable_cache.find(key) != unreadable_cache.end()) return;
+      double dur = 0.0;
+      bool unr = false;
+      bool vid = false;
+      fill_entry_probe(key, prober, duration_cache, unreadable_cache, video_cache,
+                       dur, unr, vid, extension_looks_video(p));
+      std::string label = key;
+      const char* home = getenv("HOME");
+      if (home && *home && key.compare(0, strlen(home), home) == 0) {
+        label = "~" + key.substr(strlen(home));
+      }
+      find_corpus.push_back({label, key, false, dur, unr, vid});
+    };
+    for (const std::string& p : playlist) add(p, filename_title(p));
+    for (const FavoriteList& l : favorites.lists()) {
+      for (const FavoriteItem& it : l.items) add(it.path, it.label);
+    }
+    for (const PlayStat& ps : stats.entries()) add(ps.path, ps.label);
+  };
+
   std::vector<float> viz(2048, 0.0f);
+
+  double current_volume = opts.volume;
 
   while (!quit && !g_interrupt) {
     if (idx >= playlist.size()) {
@@ -599,7 +703,7 @@ int run_app(const Options& opts) {
       continue;
     }
     played_count++;
-    player->set_volume(opts.volume);
+    player->set_volume(current_volume);
     if (seek_for_track >= 0.0) player->request_seek(seek_for_track);
     std::string track_key = pre_key;
     bool known_before = duration_cache.find(track_key) != duration_cache.end();
@@ -653,6 +757,15 @@ int run_app(const Options& opts) {
       }
     }
 
+    bool play_counted = false;
+    auto count_play = [&]() {
+      if (play_counted || player->paused()) return;
+      stats.record_play(track_key, name);
+      play_counted = true;
+      if (use_tui) refresh_stats_view();
+    };
+    if (!startup_paused_active) count_play();
+
     bool change_track = false;
     bool finished = false;
     if (!use_tui) {
@@ -665,15 +778,25 @@ int run_app(const Options& opts) {
       finished = player->finished();
     } else {
       auto active_stack = [&]() -> std::vector<ViewState>& {
+        if (stats_tab) return stats_view_stack;
         return favorites_tab ? fav_view_stack : view_stack;
       };
+      auto current_tab_index = [&]() -> int {
+        return stats_tab ? 2 : (favorites_tab ? 1 : 0);
+      };
       auto request_next = [&]() -> bool {
+        if (playlist.empty()) return false;
+        if (repeat_mode == RepeatMode::Random) {
+          idx = random_other_index(playlist.size(), idx);
+          reveal_next_track = true;
+          return true;
+        }
         if (idx + 1 < playlist.size()) {
           idx = idx + 1;
           reveal_next_track = true;
           return true;
         }
-        if (opts.loop && !playlist.empty()) {
+        if (opts.loop || repeat_mode == RepeatMode::All) {
           idx = 0;
           reveal_next_track = true;
           return true;
@@ -686,7 +809,7 @@ int run_app(const Options& opts) {
           reveal_next_track = true;
           return true;
         }
-        if (opts.loop && !playlist.empty()) {
+        if ((opts.loop || repeat_mode == RepeatMode::All) && !playlist.empty()) {
           idx = playlist.size() - 1;
           reveal_next_track = true;
           return true;
@@ -722,15 +845,18 @@ int run_app(const Options& opts) {
           fav_view_stack.back().selected = tui.selected();
         }
       };
-      auto switch_tab = [&](bool fav) {
-        favorites_tab = fav;
-        tui.set_active_tab(fav ? 1 : 0);
+      auto switch_tab = [&](int tab) {
+        tab = ((tab % 3) + 3) % 3;
+        favorites_tab = (tab == 1);
+        stats_tab = (tab == 2);
+        tui.set_active_tab(tab);
+        if (tab == 2) refresh_stats_view();
         auto& st = active_stack();
         if (!st.empty()) {
           tui.set_view(st.back().entries);
           tui.set_selected(st.back().selected);
         }
-        if (fav && fav_view_stack.size() == 1 && favorites.lists().empty()) {
+        if (tab == 1 && fav_view_stack.size() == 1 && favorites.lists().empty()) {
           tui.set_notice("Press c to create a favorite list");
         } else {
           tui.set_error("");
@@ -866,10 +992,41 @@ int run_app(const Options& opts) {
       auto last_click_time = std::chrono::steady_clock::time_point::min();
       size_t last_click_row = static_cast<size_t>(-1);
 
+      auto play_find_selected = [&]() -> bool {
+        if (!find_active || find_results.empty() || find_selected >= find_results.size()) {
+          return false;
+        }
+        TuiEntry e = find_results[find_selected];
+        std::string key = canonical_key(e.path);
+        ProbeResult pr;
+        if (!prober.lookup(key, pr)) {
+          prober.request(key);
+          tui.set_notice("checking file...");
+          return false;
+        }
+        if (pr.unreadable) {
+          tui.set_error("unreadable: " + e.label);
+          return false;
+        }
+        size_t target = ensure_playlist_index(e.path);
+        if (target != idx) {
+          idx = target;
+          reveal_next_track = false;
+          return true;
+        }
+        if (startup_paused_active) {
+          startup_paused_active = false;
+          tui.set_error("");
+        }
+        player->toggle_pause();
+        return false;
+      };
+
       while (!player->finished() && !g_interrupt) {
         std::vector<std::pair<std::string, ProbeResult>> probe_updates;
         prober.poll(probe_updates);
         for (auto& pu : probe_updates) apply_probe_update(pu.first, pu.second);
+        if (find_active && !probe_updates.empty()) refresh_find_results();
         int poll_ms = video_track ? 30 : 60;
         Key k = tui.poll_key(poll_ms);
         bool modal_handled = false;
@@ -988,7 +1145,54 @@ int run_app(const Options& opts) {
           }
         }
 
-        if (!modal_handled) {
+        bool find_handled = false;
+        if (!modal_handled && find_active) {
+          find_handled = true;
+          if (k == Key::TextInput) {
+            char c = 0;
+            if (tui.take_text_char(c)) {
+              if (c == ' ') {
+                if (play_find_selected()) {
+                  change_track = true;
+                  break;
+                }
+                count_play();
+              } else if (find_query.size() < 128) {
+                find_query.push_back(c);
+                find_selected = 0;
+                refresh_find_results();
+              }
+            }
+          } else if (k == Key::Back) {
+            if (!find_query.empty()) {
+              find_query.pop_back();
+              find_selected = 0;
+              refresh_find_results();
+            }
+          } else if (k == Key::SelectUp) {
+            if (find_selected > 0) --find_selected;
+            tui.update_find(find_query, find_results, find_selected);
+          } else if (k == Key::SelectDown) {
+            if (find_selected + 1 < find_results.size()) ++find_selected;
+            tui.update_find(find_query, find_results, find_selected);
+          } else if (k == Key::PlaySelected) {
+            if (play_find_selected()) {
+              change_track = true;
+              break;
+            }
+            count_play();
+          } else if (k == Key::Cancel) {
+            find_active = false;
+            tui.set_find_mode(false);
+            tui.set_text_capture(false);
+            tui.set_error("");
+            if (!track_key.empty()) reveal_track_in_playlist(track_key);
+          } else if (k == Key::MouseClick) {
+            find_handled = false;
+          }
+        }
+
+        if (!modal_handled && !find_handled) {
           if (k == Key::Quit) {
             quit = true;
             break;
@@ -998,10 +1202,13 @@ int run_app(const Options& opts) {
               tui.set_error("");
             }
             player->toggle_pause();
+            count_play();
           } else if (k == Key::VolumeUp) {
-            player->set_volume(player->volume() + 0.05);
+            current_volume = std::min(1.0, current_volume + 0.10);
+            player->set_volume(current_volume);
           } else if (k == Key::VolumeDown) {
-            player->set_volume(player->volume() - 0.05);
+            current_volume = std::max(0.0, current_volume - 0.10);
+            player->set_volume(current_volume);
           } else if (k == Key::SeekForward) {
             player->seek_relative(5.0);
           } else if (k == Key::SeekBack) {
@@ -1023,9 +1230,11 @@ int run_app(const Options& opts) {
               tui.set_error("");
             }
           } else if (k == Key::RepeatToggle) {
-            repeat_single = !repeat_single;
+            repeat_mode = next_repeat_mode(repeat_mode);
           } else if (k == Key::SwitchTab) {
-            switch_tab(!favorites_tab);
+            switch_tab(current_tab_index() + 1);
+          } else if (k == Key::SwitchPrev) {
+            switch_tab(current_tab_index() - 1);
           } else if (k == Key::HelpToggle) {
             ensure_modal_pause();
             tui.toggle_help();
@@ -1042,8 +1251,8 @@ int run_app(const Options& opts) {
               tui.open_favorite_picker(target.label, names);
             }
           } else if (k == Key::NewList) {
-            if (!favorites_tab) {
-              tui.set_error("switch to Favorites tab (Tab) to create a list");
+            if (current_tab_index() != 1) {
+              tui.set_error("switch to Favorites tab to create a list");
             } else {
               ensure_modal_pause();
               prompt_mode = 1;
@@ -1051,7 +1260,7 @@ int run_app(const Options& opts) {
               tui.open_input_prompt("New favorite list");
             }
           } else if (k == Key::NewFolder) {
-            if (favorites_tab) {
+            if (current_tab_index() != 0) {
               tui.set_error("Ctrl+N creates folders on the Playlist tab");
             } else if (view_stack.empty() || view_stack.back().dir_path.empty()) {
               tui.set_error("navigate into a folder first");
@@ -1060,6 +1269,17 @@ int run_app(const Options& opts) {
               prompt_mode = 2;
               tui.set_error("");
               tui.open_input_prompt("New folder name");
+            }
+          } else if (k == Key::Find) {
+            if (!find_active) {
+              find_active = true;
+              find_query.clear();
+              find_selected = 0;
+              tui.set_text_capture(true);
+              tui.set_find_mode(true);
+              build_find_corpus();
+              refresh_find_results();
+              tui.set_error("");
             }
           } else if (k == Key::Next) {
             if (request_next()) {
@@ -1076,6 +1296,7 @@ int run_app(const Options& opts) {
               change_track = true;
               break;
             }
+            count_play();
           } else if (k == Key::ScrollUp || k == Key::ScrollDown) {
             int delta = (k == Key::ScrollUp) ? -3 : 3;
             tui.select_relative(delta);
@@ -1096,6 +1317,7 @@ int run_app(const Options& opts) {
                   tui.set_error("");
                 }
                 player->toggle_pause();
+                count_play();
               } else if (hit.target == TuiTarget::Next) {
                 if (request_next()) {
                   change_track = true;
@@ -1105,17 +1327,21 @@ int run_app(const Options& opts) {
                 double dur = player->duration();
                 if (dur > 0.0) player->request_seek(hit.fraction * dur);
               } else if (hit.target == TuiTarget::Volume) {
-                player->set_volume(hit.fraction);
+                current_volume = hit.fraction;
+                player->set_volume(current_volume);
               } else if (hit.target == TuiTarget::TabPlaylist) {
-                switch_tab(false);
+                switch_tab(0);
               } else if (hit.target == TuiTarget::TabFavorites) {
-                switch_tab(true);
+                switch_tab(1);
+              } else if (hit.target == TuiTarget::TabStats) {
+                switch_tab(2);
               } else if (hit.target == TuiTarget::Video) {
                 if (startup_paused_active) {
                   startup_paused_active = false;
                   tui.set_error("");
                 }
                 player->toggle_pause();
+                count_play();
               } else if (hit.target == TuiTarget::PlaylistRow) {
                 auto& st = active_stack();
                 if (!st.empty() && hit.row < st.back().entries.size()) {
@@ -1129,6 +1355,7 @@ int run_app(const Options& opts) {
                       change_track = true;
                       break;
                     }
+                    count_play();
                   } else {
                     last_click_row = hit.row;
                     last_click_time = now;
@@ -1150,7 +1377,7 @@ int run_app(const Options& opts) {
         st.duration = player->duration();
         st.volume = player->volume();
         st.paused = player->paused();
-        st.repeat = repeat_single;
+        st.repeat_text = repeat_mode_label(repeat_mode);
         std::string pl_title = view_stack.empty() || view_stack.back().title.empty()
                                    ? std::string("playlist")
                                    : view_stack.back().title;
@@ -1162,7 +1389,7 @@ int run_app(const Options& opts) {
         size_t got = player->copy_recent_samples(viz.data(), viz.size());
         VideoFramePtr vframe = video_track ? video_track->current_frame() : nullptr;
         tui.draw(st, viz.data(), got, player->output_sample_rate(),
-                 vframe.get());
+                 vframe.get(), video_track != nullptr);
         maybe_periodic_save();
       }
       finished = player->finished();
@@ -1179,11 +1406,18 @@ int run_app(const Options& opts) {
     if (quit || g_interrupt) break;
     if (change_track) continue;
     if (finished) {
-      if (!repeat_single) {
-        ++idx;
+      if (repeat_mode == RepeatMode::One) {
+        reveal_next_track = false;
+      } else if (repeat_mode == RepeatMode::Random) {
+        idx = random_other_index(playlist.size(), idx);
         reveal_next_track = true;
       } else {
-        reveal_next_track = false;
+        ++idx;
+        if (repeat_mode == RepeatMode::All && !playlist.empty() &&
+            idx >= playlist.size()) {
+          idx = 0;
+        }
+        reveal_next_track = true;
       }
     } else {
       ++idx;
@@ -1210,6 +1444,7 @@ void print_usage(FILE* out) {
           "  -V, --version       show version and exit\n"
           "      --null          use the null audio backend (no sound)\n"
           "      --no-tui        plain output, no interactive status line\n"
+          "  -g, -gui, --gui     native GUI window instead of the terminal TUI\n"
           "      --no-color      disable ANSI colors in the TUI\n"
           "      --loop          repeat the playlist when it ends\n"
           "  -v, --volume N      initial volume, 0-100 (default 100)\n"
@@ -1222,15 +1457,16 @@ void print_usage(FILE* out) {
           "  enter               enter folder or play selected track\n"
           "  backspace           go up to parent folder\n"
           "  space               pause/resume\n"
-          "  left / right        switch between playlist and favorites tabs\n"
+          "  left / right        switch tabs (playlist, favorites, stats)\n"
           "  < / > (or , / .)    seek back/forward 5 seconds\n"
           "  + / -               volume up/down\n"
           "  n / p               next/previous track\n"
-          "  r                   repeat current track\n"
-          "  tab                 switch playlist / favorites tab\n"
+          "  r                   cycle repeat one / repeat all / random / off\n"
+          "  tab                 switch tabs\n"
           "  F                   favorite selected or playing track\n"
           "  c                   create a favorite list (Favorites tab)\n"
           "  Ctrl+N              create a folder (Playlist tab)\n"
+          "  Ctrl+F              find files (ESC exits)\n"
           "  ?                   show/hide key help\n"
           "  q                   quit\n"
           "\n"
@@ -1256,6 +1492,8 @@ bool parse_args(int argc, char** argv, Options& opts, std::string& error) {
         opts.null_backend = true;
       } else if (a == "--no-tui") {
         opts.no_tui = true;
+      } else if (a == "-g" || a == "-gui" || a == "--gui") {
+        opts.gui_mode = true;
       } else if (a == "--no-color") {
         opts.no_color = true;
       } else if (a == "--loop") {

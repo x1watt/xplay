@@ -206,6 +206,8 @@ Key map_char(int c) {
       return Key::SeekForward;
     case 14:
       return Key::NewFolder;
+    case 6:
+      return Key::Find;
     default:
       return Key::None;
   }
@@ -271,6 +273,12 @@ struct Tui::Impl {
   bool prompt_open = false;
   std::string prompt_title;
   std::string prompt_text;
+  bool text_capture = false;
+  bool find_mode = false;
+  std::string find_query;
+  std::vector<TuiEntry> find_results;
+  size_t find_selected = 0;
+  size_t find_scroll_top = 0;
   bool force_redraw = true;
   char pending_char = 0;
   bool char_valid = false;
@@ -279,6 +287,8 @@ struct Tui::Impl {
   int tab_playlist_w = 0;
   int tab_favorites_x0 = 0;
   int tab_favorites_w = 0;
+  int tab_stats_x0 = 0;
+  int tab_stats_w = 0;
   std::vector<float> levels;
   std::vector<float> peaks;
   std::string input_buf;
@@ -305,6 +315,7 @@ struct Tui::Impl {
   int video_off_y = -1;
   int video_cell_cols = 0;
   int video_cell_rows = 0;
+  int last_video_rows = 0;
 };
 
 Tui::Tui() : impl_(std::make_unique<Impl>()) {
@@ -394,14 +405,19 @@ Key Tui::poll_key(int timeout_ms) {
           WORD vk = rec.Event.KeyEvent.wVirtualKeyCode;
           if (vk == VK_UP) return Key::SelectUp;
           if (vk == VK_DOWN) return Key::SelectDown;
-          if (vk == VK_LEFT || vk == VK_RIGHT) return Key::SwitchTab;
+          if (vk == VK_LEFT) return Key::SwitchPrev;
+          if (vk == VK_RIGHT) return Key::SwitchTab;
           if (vk == VK_RETURN) return Key::PlaySelected;
           if (vk == VK_BACK) return Key::Back;
           if (vk == VK_ESCAPE) return Key::Cancel;
-          if (vk == VK_TAB) return Key::SwitchTab;
+          if (vk == VK_TAB) {
+            return (rec.Event.KeyEvent.dwControlKeyState & SHIFT_PRESSED)
+                       ? Key::SwitchPrev
+                       : Key::SwitchTab;
+          }
           WCHAR ch = rec.Event.KeyEvent.uChar.UnicodeChar;
           if (ch != 0) {
-            if (impl_->prompt_open && ch >= 0x20 && ch != 0x7F) {
+            if ((impl_->prompt_open || impl_->text_capture) && ch >= 0x20 && ch != 0x7F) {
               impl_->pending_char = (char)ch;
               impl_->char_valid = true;
               return Key::TextInput;
@@ -475,12 +491,13 @@ Key Tui::poll_key(int timeout_ms) {
         b.erase(0, 3);
         if (code == 'A') return Key::SelectUp;
         if (code == 'B') return Key::SelectDown;
-        if (code == 'C' || code == 'D' || code == 'Z') return Key::SwitchTab;
+        if (code == 'C') return Key::SwitchTab;
+        if (code == 'D' || code == 'Z') return Key::SwitchPrev;
         continue;
       }
       unsigned char ch = (unsigned char)b[0];
       b.erase(0, 1);
-      if (impl_->prompt_open && ch >= 0x20 && ch != 0x7F) {
+      if ((impl_->prompt_open || impl_->text_capture) && ch >= 0x20 && ch != 0x7F) {
         impl_->pending_char = (char)ch;
         impl_->char_valid = true;
         return Key::TextInput;
@@ -541,6 +558,13 @@ void Tui::update_track_label(const std::string& path, const std::string& label) 
 void Tui::update_entry_status(const std::string& path, double duration,
                               bool unreadable, bool is_video) {
   for (TuiEntry& e : impl_->entries) {
+    if (!e.is_dir && e.path == path) {
+      e.duration = duration;
+      e.unreadable = unreadable;
+      e.is_video = is_video;
+    }
+  }
+  for (TuiEntry& e : impl_->find_results) {
     if (!e.is_dir && e.path == path) {
       e.duration = duration;
       e.unreadable = unreadable;
@@ -617,6 +641,21 @@ void Tui::set_color_enabled(bool enabled) {
   impl_->force_redraw = true;
 }
 
+void Tui::set_text_capture(bool enabled) { impl_->text_capture = enabled; }
+
+void Tui::set_find_mode(bool active) {
+  impl_->find_mode = active;
+  if (active) impl_->find_scroll_top = 0;
+  impl_->force_redraw = true;
+}
+
+void Tui::update_find(const std::string& query, const std::vector<TuiEntry>& results,
+                      size_t selected) {
+  impl_->find_query = query;
+  impl_->find_results = results;
+  impl_->find_selected = selected;
+}
+
 void Tui::toggle_help() {
   impl_->help_visible = !impl_->help_visible;
   impl_->force_redraw = true;
@@ -686,13 +725,21 @@ TuiHit Tui::hit_test(int x, int y) const {
   TuiHit hit;
   const Impl& im = *impl_;
   if (x < 0 || y < 0 || x >= im.layout_cols || y >= im.layout_rows) return hit;
-  if (im.tab_row >= 0 && y == im.tab_row) {
+  if (im.layout_progress_row > 0 && y < im.layout_progress_row) {
+    hit.target = TuiTarget::Video;
+    return hit;
+  }
+  if (!im.find_mode && im.tab_row >= 0 && y == im.tab_row) {
     if (x >= im.tab_playlist_x0 && x < im.tab_playlist_x0 + im.tab_playlist_w) {
       hit.target = TuiTarget::TabPlaylist;
       return hit;
     }
     if (x >= im.tab_favorites_x0 && x < im.tab_favorites_x0 + im.tab_favorites_w) {
       hit.target = TuiTarget::TabFavorites;
+      return hit;
+    }
+    if (x >= im.tab_stats_x0 && x < im.tab_stats_x0 + im.tab_stats_w) {
+      hit.target = TuiTarget::TabStats;
       return hit;
     }
     return hit;
@@ -731,7 +778,7 @@ TuiHit Tui::hit_test(int x, int y) const {
     }
     return hit;
   }
-  if (y >= im.layout_list_start &&
+  if (!im.find_mode && y >= im.layout_list_start &&
       y < im.layout_list_start + im.layout_list_rows) {
     size_t slot = (size_t)(y - im.layout_list_start);
     size_t row = im.scroll_top + slot;
@@ -741,13 +788,7 @@ TuiHit Tui::hit_test(int x, int y) const {
     }
     return hit;
   }
-  if (im.video_cell_cols > 0 && im.video_cell_rows > 0 &&
-      y >= im.video_off_y && y < im.video_off_y + im.video_cell_rows &&
-      x >= im.video_off_x && x < im.video_off_x + im.video_cell_cols) {
-    hit.target = TuiTarget::Video;
-    return hit;
-  }
-  if (y == im.layout_help_row) {
+  if (!im.find_mode && y == im.layout_help_row) {
     hit.target = TuiTarget::Footer;
     return hit;
   }
@@ -759,7 +800,7 @@ int Tui::terminal_width() { return terminal_cols(); }
 int Tui::terminal_height() { return terminal_rows(); }
 
 void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_count,
-               int sample_rate, const VideoFrame* video) {
+               int sample_rate, const VideoFrame* video, bool video_expected) {
   if (!impl_->interactive || !impl_->started) return;
   int cols = terminal_cols();
   int rows = terminal_rows();
@@ -814,10 +855,11 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
   int eq_rows = 0;
   int list_rows = 0;
   int avail = rows - 4;
+  int min_playlist = std::min(8, std::max(3, rows / 5));
+  min_playlist = std::min(min_playlist, std::max(1, avail - 3));
+  int max_video = avail - min_playlist;
+  if (max_video < 1) max_video = 1;
   if (video && video->width > 0 && video->height > 0) {
-    int min_playlist = std::min(8, std::max(3, rows / 5));
-    min_playlist = std::min(min_playlist, std::max(1, avail - 3));
-    int max_video = avail - min_playlist;
     double desired = (double)cols * (double)video->height /
                      ((double)video->width * 2.0);
     int vrows = (int)std::lround(desired);
@@ -825,6 +867,16 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     if (vrows > max_video) vrows = max_video;
     if (vrows < 1) vrows = 1;
     eq_rows = vrows;
+    list_rows = avail - eq_rows;
+    if (list_rows < 1) {
+      list_rows = 1;
+      eq_rows = std::max(1, avail - 1);
+    }
+    impl_->last_video_rows = eq_rows;
+  } else if (video_expected && impl_->last_video_rows > 0) {
+    eq_rows = impl_->last_video_rows;
+    if (eq_rows > max_video) eq_rows = max_video;
+    if (eq_rows < 1) eq_rows = 1;
     list_rows = avail - eq_rows;
     if (list_rows < 1) {
       list_rows = 1;
@@ -1126,7 +1178,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
         "VOL [" + std::string((size_t)bar_cells, '#') + "] " + pct_str;
     std::string flags;
     if (status.paused) flags += " PAUSED";
-    if (status.repeat) flags += " REPEAT";
+    if (!status.repeat_text.empty()) flags += " " + status.repeat_text;
     std::string left_part = vol_plain + flags;
     int gap = 2;
     if ((int)(left_part.size() + gap + transport.size()) > cols && !flags.empty()) {
@@ -1157,7 +1209,7 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     add("\x1b[40;90m", std::string((size_t)(bar_cells - filled), '-'));
     add("\x1b[40;36m", "] " + pct_str);
     if (status.paused) add("\x1b[40;1;33m", " PAUSED");
-    if (status.repeat) add("\x1b[40;1;36m", " REPEAT");
+    if (!status.repeat_text.empty()) add("\x1b[40;1;36m", " " + status.repeat_text);
     add("\x1b[40;37m", std::string((size_t)gap, ' '));
     add("\x1b[40;36m", prev_btn);
     add("\x1b[40;37m", " ");
@@ -1170,22 +1222,95 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     end_line();
   }
 
+  if (impl_->find_mode) {
+    begin_line();
+    if (color) frame += "\x1b[1;36m";
+    frame += " Find: ";
+    if (color) frame += "\x1b[0;97m";
+    frame += impl_->find_query;
+    frame += "_";
+    if (color) frame += "\x1b[2;37m";
+    std::string count = "  " + std::to_string(impl_->find_results.size()) + " results";
+    if ((int)(impl_->find_query.size() + 8 + count.size()) < cols) frame += count;
+    if (color) frame += "\x1b[0m";
+    end_line();
+
+    int find_rows = impl_->layout_list_rows;
+    if (find_rows < 1) find_rows = 1;
+    if (impl_->find_selected < impl_->find_scroll_top) {
+      impl_->find_scroll_top = impl_->find_selected;
+    }
+    if (impl_->find_selected >= impl_->find_scroll_top + (size_t)find_rows) {
+      impl_->find_scroll_top = impl_->find_selected - (size_t)find_rows + 1;
+    }
+    size_t max_top = impl_->find_results.size() > (size_t)find_rows
+                         ? impl_->find_results.size() - (size_t)find_rows
+                         : 0;
+    if (impl_->find_scroll_top > max_top) impl_->find_scroll_top = max_top;
+    for (int r = 0; r < find_rows; ++r) {
+      size_t ridx = impl_->find_scroll_top + (size_t)r;
+      std::string text;
+      bool sel = ridx == impl_->find_selected;
+      bool playing = false;
+      bool unr = false;
+      bool vid = false;
+      if (ridx < impl_->find_results.size()) {
+        const TuiEntry& e = impl_->find_results[ridx];
+        playing = impl_->has_playing && e.path == impl_->playing_path;
+        unr = e.unreadable;
+        vid = e.is_video;
+        std::string dur = format_duration_short(e.duration);
+        char prefix_buf[96];
+        snprintf(prefix_buf, sizeof(prefix_buf), "%8s %c ", dur.c_str(),
+                 playing ? '>' : ' ');
+        text = std::string(prefix_buf) + e.label;
+        if ((int)text.size() > cols) text.resize((size_t)cols);
+        if ((int)text.size() < cols) {
+          text.append((size_t)(cols - (int)text.size()), ' ');
+        }
+      } else {
+        text.assign((size_t)cols, ' ');
+      }
+      const char* style = nullptr;
+      if (sel) {
+        if (unr) style = "\x1b[7;31m";
+        else if (playing) style = vid ? "\x1b[1;7;92m" : "\x1b[1;7;94m";
+        else style = "\x1b[7m";
+      } else if (unr) {
+        style = "\x1b[31m";
+      } else if (playing) {
+        style = vid ? "\x1b[1;92m" : "\x1b[1;94m";
+      } else {
+        style = vid ? "\x1b[92m" : "\x1b[94m";
+      }
+      begin_line();
+      if (color && style) frame += style;
+      frame += text;
+      if (color && style) frame += "\x1b[0m";
+      end_line();
+    }
+  } else {
   {
     const std::string tab0 = "[ playlist ]";
     const std::string tab1 = "[ favorites ]";
+    const std::string tab2 = "[ stats ]";
     impl_->tab_playlist_x0 = 0;
     impl_->tab_playlist_w = (int)tab0.size();
     impl_->tab_favorites_x0 = (int)tab0.size() + 1;
     impl_->tab_favorites_w = (int)tab1.size();
-    bool a0 = impl_->active_tab == 0;
+    impl_->tab_stats_x0 = impl_->tab_favorites_x0 + impl_->tab_favorites_w + 1;
+    impl_->tab_stats_w = (int)tab2.size();
     begin_line();
-    if (color) frame += a0 ? "\x1b[1;7;36m" : "\x1b[2;37m";
-    frame += tab0;
-    if (color) frame += "\x1b[0m";
+    auto draw_tab = [&](int index, const std::string& text) {
+      if (color) frame += index == impl_->active_tab ? "\x1b[1;7;36m" : "\x1b[2;37m";
+      frame += text;
+      if (color) frame += "\x1b[0m";
+    };
+    draw_tab(0, tab0);
     frame += " ";
-    if (color) frame += !a0 ? "\x1b[1;7;36m" : "\x1b[2;37m";
-    frame += tab1;
-    if (color) frame += "\x1b[0m";
+    draw_tab(1, tab1);
+    frame += " ";
+    draw_tab(2, tab2);
     end_line();
   }
 
@@ -1256,11 +1381,17 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     end_line();
   }
 
+  }
+
   {
     std::string line;
     bool err = !impl_->error.empty();
     bool notice = !err && !impl_->notice.empty();
-    if (err) {
+    bool find = impl_->find_mode;
+    if (find) {
+      line = "ESC: exit find   Enter/Space: play   Up/Down: select   Type: filter";
+      if (err) line = "ERROR: " + impl_->error + "   " + line;
+    } else if (err) {
       line = " ERROR: " + impl_->error;
     } else if (notice) {
       line = " " + impl_->notice;
@@ -1269,7 +1400,10 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
     }
     if ((int)line.size() > cols) line.resize((size_t)cols);
     begin_line();
-    if (color) frame += err ? "\x1b[31m" : (notice ? "\x1b[32m" : "\x1b[2m");
+    if (color) {
+      frame += find ? (err ? "\x1b[31m" : "\x1b[36m")
+                    : (err ? "\x1b[31m" : (notice ? "\x1b[32m" : "\x1b[2m"));
+    }
     frame += line;
     if (color) frame += "\x1b[0m";
     end_line();
@@ -1302,19 +1436,21 @@ void Tui::draw(const TuiStatus& status, const float* samples, size_t sample_coun
           "Up/Down or k/j   move selection",
           "Enter            open folder, play/pause track",
           "Backspace or h   go up a folder",
-          "Tab              switch playlist / favorites",
+          "Tab / Shift+Tab  switch tabs",
           "< / > or , / .   seek 5 seconds",
           "Space            pause / resume",
-          "Left / Right     switch playlist / favorites",
+          "Left / Right     switch tabs",
           "+ / -            volume up / down",
           "n / p            next / previous track",
-          "r                repeat current song",
+          "r                cycle repeat one / repeat all / random / off",
           "F                favorite selected/playing track",
           "c                create favorite list (Favorites tab)",
           "Ctrl+N           create folder (Playlist tab)",
+          "Ctrl+F           find files",
           "?                toggle this help",
           "q                quit",
           "Mouse            click buttons, bars, tabs and rows",
+          "                 click video area to pause/resume",
           "                 double-click a row to open/play",
           "Mouse wheel      scroll the playlist up/down"};
     }

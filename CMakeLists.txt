@@ -299,6 +299,7 @@ add_library(xplay_core STATIC
   src/favorites.cpp
   src/probe.cpp
   src/state.cpp
+  src/stats.cpp
   src/video_decode.cpp
   src/video_demux.cpp
   src/video_player.cpp)
@@ -309,13 +310,36 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(xplay_core PUBLIC m)
 endif()
 
+if(WIN32)
+  set(XPLAY_GUI_BACKEND src/gui/backend_win32.cpp)
+elseif(APPLE)
+  enable_language(OBJCXX)
+  set(XPLAY_GUI_BACKEND src/gui/backend_cocoa.mm)
+else()
+  set(XPLAY_GUI_BACKEND src/gui/backend_x11.cpp)
+endif()
+
 add_executable(xplay
   src/main.cpp
   src/app.cpp
   src/audio_out.cpp
   src/player.cpp
-  src/tui.cpp)
+  src/tui.cpp
+  src/gui/gui.cpp
+  src/gui/gui_app.cpp
+  ${XPLAY_GUI_BACKEND})
+target_include_directories(xplay PRIVATE src/gui third_party/stb)
+if(UNIX AND NOT APPLE)
+  target_include_directories(xplay PRIVATE third_party/x11/include)
+endif()
 target_link_libraries(xplay PRIVATE xplay_core Threads::Threads)
+if(WIN32)
+  target_link_libraries(xplay PRIVATE user32 gdi32)
+elseif(APPLE)
+  target_link_libraries(xplay PRIVATE "-framework Cocoa" "-framework CoreGraphics")
+else()
+  target_link_libraries(xplay PRIVATE ${CMAKE_DL_LIBS})
+endif()
 if(MINGW)
   target_link_options(xplay PRIVATE -static)
 endif()

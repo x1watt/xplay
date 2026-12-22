@@ -24,6 +24,7 @@ enum class Key {
   MouseClick,
   Cancel,
   SwitchTab,
+  SwitchPrev,
   Favorite,
   NewList,
   Digit1,
@@ -38,7 +39,8 @@ enum class Key {
   TextInput,
   ScrollUp,
   ScrollDown,
-  NewFolder
+  NewFolder,
+  Find
 };
 
 struct TuiStatus {
@@ -50,7 +52,7 @@ struct TuiStatus {
   double duration = 0.0;
   double volume = 1.0;
   bool paused = false;
-  bool repeat = false;
+  std::string repeat_text;
 };
 
 struct VideoFrame;
@@ -80,6 +82,7 @@ enum class TuiTarget {
   Footer,
   TabPlaylist,
   TabFavorites,
+  TabStats,
   Video
 };
 
@@ -115,6 +118,10 @@ class Tui {
 
   void set_active_tab(int tab);
   int active_tab() const;
+  void set_text_capture(bool enabled);
+  void set_find_mode(bool active);
+  void update_find(const std::string& query, const std::vector<TuiEntry>& results,
+                   size_t selected);
   void set_tab_titles(const std::string& playlist_title,
                       const std::string& favorites_title);
 
@@ -138,7 +145,8 @@ class Tui {
   TuiHit hit_test(int x, int y) const;
 
   void draw(const TuiStatus& status, const float* samples, size_t sample_count,
-            int sample_rate, const VideoFrame* video = nullptr);
+            int sample_rate, const VideoFrame* video = nullptr,
+            bool video_expected = false);
   void set_color_enabled(bool enabled);
 
   static int terminal_width();

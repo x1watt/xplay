@@ -108,10 +108,10 @@ Switch between the playlist and favorites tabs.
 Seek backward or forward by 5 seconds.
 .TP
 .B +
-Increase volume by 5 percent.
+Increase volume by 10 percent.
 .TP
 .B \-
-Decrease volume by 5 percent.
+Decrease volume by 10 percent.
 .TP
 .B n
 Skip to the next track.
@@ -120,13 +120,22 @@ Skip to the next track.
 Go back to the previous track.
 .TP
 .B r
-Toggle repeat-one mode for the current track.  While active, the track
-restarts from the beginning when it finishes until r is pressed again.
+Cycle the playback mode: Repeat (restart the current track), Repeat
+All (restart the playlist when it ends), Random (choose a random
+track), and Disabled.  The current mode is shown in the control line.
 .TP
 .B F
 Favorite the selected track (or the currently playing track if a
 folder is selected).  A picker lists the favorite lists and accepts
 keys 1 to 9 to choose one; Esc cancels.
+.TP
+.B Ctrl+F
+Open the find view in place of the tabs and playlist.  Type letters to
+filter the supported files in the current playlist and favorites; the
+matching list is shown below the input line.  Up/Down selects a result;
+Enter or Space plays it.  Playback keeps running while finding.  Esc
+exits find and reveals the currently playing track in the playlist.
+The footer shows the Esc hint while find is open.
 .TP
 .B Ctrl+N
 On the Playlist tab, create a new subfolder inside the folder the
@@ -148,7 +157,8 @@ Close a prompt, picker or overlay, or cancel an operation.
 .B q
 Quit.
 .SH MOUSE
-Mouse reporting is enabled in the TUI.  Clicking the previous, play/pause
+Mouse reporting is enabled in the TUI.  Clicking the video or equalizer
+area pauses or resumes playback.  Clicking the previous, play/pause
 and next buttons in the control panel performs those actions.  Clicking
 anywhere on the progress line seeks to that position, and clicking the
 volume bar sets the volume.  Clicking the playlist and favorites tabs switches
@@ -182,7 +192,9 @@ on Windows
 .I %LOCALAPPDATA%\\xplay\\state .
 The sibling file
 .I favorites
-in the same directory stores favorite lists and their tracks.
+in the same directory stores favorite lists and their tracks, and
+.I stats
+stores play counts per file.
 The environment variable
 .B XPLAY_STATE_DIR
 overrides the directory.
